@@ -41,6 +41,14 @@ static bool is_equal(const nor_die_t *die, uint32_t offset, const uint8_t *expec
 	return memcmp(flash_get_pointer(die, offset), expected, die->buffer_size) == 0;
 }
 
+static void test_program_in_erase(nor_die_t *die) {
+	test_eq_u32("program to another block starts", NOR_STATUS_DONE,
+		nor_program_start(die, scratch.offset, data, die->buffer_size));
+	test_eq_u32("resume waits for the program", NOR_STATUS_BUSY, nor_resume(die, NOR_OPERATION_ERASE, now()));
+	test_eq_u32("program completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
+	test_check("programmed data", is_equal(die, scratch.offset, data));
+}
+
 static void test_erase(nor_die_t *die) {
 	uint32_t size = die->buffer_size;
 	uint32_t other = (target.offset + die->partition_size) % die->size;
@@ -65,17 +73,19 @@ static void test_erase(nor_die_t *die) {
 	test_eq_u32("second erase has to wait", NOR_STATUS_BUSY, nor_erase_start(die, &scratch));
 	test_eq_u32("program to the erased block has to wait", NOR_STATUS_BUSY,
 		nor_program_start(die, target.offset, data, size));
-	test_eq_u32("program to another block starts", NOR_STATUS_DONE,
-		nor_program_start(die, scratch.offset, data, size));
-	test_eq_u32("resume waits for the program", NOR_STATUS_BUSY, nor_resume(die, NOR_OPERATION_ERASE, now()));
-	test_eq_u32("program completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
-	test_check("programmed data", is_equal(die, scratch.offset, data));
+	if (die->can_program_in_erase_suspend) {
+		test_program_in_erase(die);
+	} else {
+		test_eq_u32("program to another block has to wait", NOR_STATUS_BUSY,
+			nor_program_start(die, scratch.offset, data, size));
+	}
 	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, now()));
 	test_eq_u32("suspend right after the resume has to wait", NOR_ACCESS_WAIT,
 		nor_get_read_access(die, spare.offset, size, now()));
 	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
-	test_check("other blocks are kept", is_equal(die, spare.offset, data) && is_equal(die, scratch.offset, data));
+	test_check("other blocks are kept", is_equal(die, spare.offset, data) &&
+		(!die->can_program_in_erase_suspend || is_equal(die, scratch.offset, data)));
 }
 
 static void test_append(nor_die_t *die) {
@@ -128,6 +138,10 @@ static void test_race(nor_die_t *die) {
 	bool is_written = true;
 
 	test_category("Suspend against the end of a program");
+	if (!die->can_suspend_program) {
+		test_skip("suspend of a program", "the chip cannot do it");
+		return;
+	}
 	for (uint32_t i = 0; i < RACE_STEPS; i++) {
 		uint32_t offset = scratch.offset + (i + 1) * size;
 		is_done &= nor_program_start(die, offset, data, size) == NOR_STATUS_DONE;
@@ -149,6 +163,10 @@ int main(void) {
 	test_start("NOR suspend");
 	test_check("flash found", flash_mount() != 0);
 	nor_die_t *die = &flash_dies[0];
+	if (!die->can_suspend_erase) {
+		test_skip("suspend", "the chip cannot do it");
+		return test_finish();
+	}
 	if (!test_check("three blank blocks found", flash_find_blank_blocks(die, 3, &target)))
 		return test_finish();
 	spare = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };

@@ -28,6 +28,10 @@ static void test_late_poll(nor_die_t *die, const nor_block_t *block) {
 
 static void test_suspended_time(nor_die_t *die, const nor_block_t *block) {
 	test_category("Suspended time");
+	if (!die->can_suspend_erase) {
+		test_skip("suspended time", "the chip cannot suspend");
+		return;
+	}
 	die->erase_timeout_us = 2 * die->erase_typical_us;
 	nor_erase_start(die, block);
 	test_eq_u32("suspend", NOR_STATUS_DONE, nor_suspend_start(die, nor_impl_get_time_us(NULL)));
@@ -60,7 +64,7 @@ int main(void) {
 	nor_block_t block;
 	if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &block)))
 		return test_finish();
-	test_eq_u32("unlock", NOR_STATUS_DONE, nor_set_lock(die, &block, false));
+	test_eq_u32("unlock", flash_get_unlock_status(die), nor_set_lock(die, &block, false));
 	uint32_t timeout_us = die->erase_timeout_us;
 	test_late_poll(die, &block);
 	test_suspended_time(die, &block);

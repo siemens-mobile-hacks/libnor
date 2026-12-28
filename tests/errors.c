@@ -32,6 +32,11 @@ static void test_locked(const nor_sync_t *sync, const nor_block_t *block) {
 	bool is_locked = false;
 
 	test_category("Locked block");
+	if (!sync->die->can_lock) {
+		test_skip("locked block", "the chip has no locks");
+		test_eq_u32("program", NOR_STATUS_DONE, program(sync, block->offset, data).status);
+		return;
+	}
 	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(sync, block, false));
 	test_eq_u32("program", NOR_STATUS_DONE, program(sync, block->offset, data).status);
 	test_eq_u32("lock", NOR_STATUS_DONE, nor_sync_set_lock(sync, block, true));
@@ -53,12 +58,13 @@ static void test_unsupported_lock(nor_sync_t *sync, const nor_block_t *block) {
 	bool is_locked;
 	test_category("Die with unknown lock commands");
 	flash_fill(image, block->size, 0x11);
+	bool can_lock = sync->die->can_lock;
 	sync->die->can_lock = false;
 	test_eq_u32("unlock is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_set_lock(sync, block, false));
 	test_eq_u32("lock state is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_get_lock(sync, block, &is_locked));
 	test_eq_u32("block is written all the same", NOR_STATUS_DONE, nor_block_write(sync, block, image).status);
 	test_eq_memory("block content", image, flash_get_pointer(sync->die, block->offset), block->size);
-	sync->die->can_lock = true;
+	sync->die->can_lock = can_lock;
 }
 
 static void test_rewrite(const nor_sync_t *sync, const nor_block_t *block) {

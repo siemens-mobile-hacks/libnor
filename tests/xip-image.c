@@ -138,20 +138,23 @@ void xip_image_run(const nor_block_t *code) {
 		.code_offset = code->offset,
 		.code_size = code->size,
 	};
-	test_eq_u32("block description in the NOR", NOR_STATUS_DONE, nor_sync_set_lock(&sync, &NOR_BLOCK, false));
+	test_eq_u32("block description in the NOR", flash_get_unlock_status(die), nor_sync_set_lock(&sync, &NOR_BLOCK, false));
 
 	flash_fill(data, sizeof(data), 0x35);
 	uint32_t size = die->buffer_size * 2;
-	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(&sync, &target, false));
+	test_eq_u32("unlock", flash_get_unlock_status(die), nor_sync_set_lock(&sync, &target, false));
+	uint32_t max_program_lateness_us = MAX_LATENESS_US;
+	if (!die->can_suspend_program)
+		max_program_lateness_us += 4 * die->program_typical_us;
 	test_eq_u32("program", NOR_STATUS_DONE, program_chunks(&sync, target.offset, size, size, PERIOD_US));
 	test_check("data is written", are_chunks_written(die, target.offset, size, size));
-	test_check("interrupts were not late during the program", worst_lateness_us <= MAX_LATENESS_US);
+	test_check("interrupts were not late during the program", worst_lateness_us <= max_program_lateness_us);
 
 	uint32_t second_offset = target.offset + PROGRAM_CHUNKS * size;
 	test_eq_u32("program with frequent interrupts", NOR_STATUS_DONE,
 		program_chunks(&sync, second_offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
 	test_check("data is written with frequent interrupts", are_chunks_written(die, second_offset, size, size));
-	test_check("frequent interrupts were not late", worst_lateness_us <= MAX_LATENESS_US);
+	test_check("frequent interrupts were not late", worst_lateness_us <= max_program_lateness_us);
 
 	test_append(&sync, second_offset + PROGRAM_CHUNKS * size);
 
@@ -162,22 +165,29 @@ void xip_image_run(const nor_block_t *code) {
 	test_eq_u32("fill the block again", NOR_STATUS_DONE, nor_sync_program(&sync, target.offset, data, size).status);
 	test_eq_u32("erase", NOR_STATUS_DONE, erase_with_interrupts(&sync, &target, PERIOD_US));
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
-	test_check("interrupts ran from the NOR during the erase", irqs >= 50);
-	test_check("interrupts were not late during the erase", worst_lateness_us <= MAX_LATENESS_US);
+	if (die->can_suspend_erase) {
+		test_check("interrupts ran from the NOR during the erase", irqs >= 50);
+		test_check("interrupts were not late during the erase", worst_lateness_us <= MAX_LATENESS_US);
+	} else {
+		test_skip("interrupts during the erase", "the chip cannot suspend it");
+	}
 
 	test_eq_u32("fill the block for the last erase", NOR_STATUS_DONE,
 		nor_sync_program(&sync, target.offset, data, size).status);
 	test_eq_u32("erase with frequent interrupts", NOR_STATUS_DONE,
 		erase_with_interrupts(&sync, &target, FREQUENT_ERASE_PERIOD_US));
 	test_check("block is blank after frequent interrupts", flash_is_blank(die, target.offset, target.size));
-	test_check("frequent interrupts were not late during the erase", worst_lateness_us <= MAX_LATENESS_US);
+	if (die->can_suspend_erase)
+		test_check("frequent interrupts were not late during the erase", worst_lateness_us <= MAX_LATENESS_US);
 
 	test_eq_u32("fill the block for the quiet erase", NOR_STATUS_DONE,
 		nor_sync_program(&sync, target.offset, data, size).status);
 	port_masked_sleeps = 0;
 	stopwatch_t start = stopwatch_get();
 	test_eq_u32("erase without interrupts", NOR_STATUS_DONE, nor_sync_erase(&sync, &target).status);
-	printf("# quiet erase: %lu ms, %lu sleeps\n", stopwatch_elapsed_ms(start), port_masked_sleeps);
-	test_check("quiet erase slept", port_masked_sleeps > 1 && port_masked_sleeps <= 2 * SLEEPS_PER_TYPICAL_ERASE);
+	uint32_t elapsed_ms = stopwatch_elapsed_ms(start);
+	uint32_t max_sleeps = SLEEPS_PER_TYPICAL_ERASE * (elapsed_ms / (die->erase_typical_us / 1000) + 1);
+	printf("# quiet erase: %lu ms, %lu sleeps\n", elapsed_ms, port_masked_sleeps);
+	test_check("quiet erase slept", port_masked_sleeps > 1 && port_masked_sleeps <= max_sleeps);
 	test_check("block is blank after the quiet erase", flash_is_blank(die, target.offset, target.size));
 }

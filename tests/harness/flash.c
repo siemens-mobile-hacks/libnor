@@ -58,6 +58,10 @@ uint32_t flash_mount(void) {
 	return count;
 }
 
+nor_status_t flash_get_unlock_status(const nor_die_t *die) {
+	return die->can_lock ? NOR_STATUS_DONE : NOR_STATUS_UNSUPPORTED;
+}
+
 const uint8_t *flash_get_pointer(const nor_die_t *die, uint32_t offset) {
 	return (const uint8_t *) die->base + offset;
 }

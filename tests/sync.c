@@ -84,12 +84,15 @@ int main(void) {
 		nor_sync_program(&sync, spare.offset, data, size).status);
 
 	test_category("Reads during a program");
-	port_set_sleep_hook(read_spare);
+	if (sync.die->can_suspend_program)
+		port_set_sleep_hook(read_spare);
 	test_eq_u32("program completes", NOR_STATUS_DONE,
 		nor_sync_program(&sync, target.offset, data, size).status);
 	port_set_sleep_hook(NULL);
 	test_eq_memory("programmed data", data, flash_get_pointer(sync.die, target.offset), size);
-	if (sync.die->buffer_size > sizeof(uint16_t)) {
+	if (!sync.die->can_suspend_program) {
+		test_skip("reads ran during the program", "the chip cannot suspend it");
+	} else if (sync.die->buffer_size > sizeof(uint16_t)) {
 		test_check("reads ran during the program", reads != 0 && busy_calls != 0);
 	} else {
 		test_skip("reads ran during the program", "one word is done before the first sleep");
@@ -97,11 +100,17 @@ int main(void) {
 
 	test_category("Reads and programs during an erase");
 	busy_calls = 0;
-	port_set_sleep_hook(read_and_program);
+	if (sync.die->can_suspend_erase)
+		port_set_sleep_hook(sync.die->can_program_in_erase_suspend ? read_and_program : read_spare);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, nor_sync_erase(&sync, &target).status);
 	port_set_sleep_hook(NULL);
 	printf("# %lu reads, %lu programs, %lu while the chip was busy\n", reads, programs, busy_calls);
-	test_check("programs ran during the erase", programs > 1 && busy_calls > 1);
+	if (!sync.die->can_suspend_erase) {
+		test_skip("requests ran during the erase", "the chip cannot suspend it");
+	} else {
+		test_check("reads ran during the erase", busy_calls > 1);
+		test_check("programs ran during the erase", programs > 1 || !sync.die->can_program_in_erase_suspend);
+	}
 	test_check("erased block is blank", flash_is_blank(sync.die, target.offset, target.size));
 	test_check("second user saw correct data", is_correct);
 	bool is_written = true;

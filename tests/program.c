@@ -87,7 +87,7 @@ int main(void) {
 		nor_block_t block;
 		if (!test_check("blank block found", flash_find_blank_blocks(sync.die, 1, &block)))
 			continue;
-		test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(&sync, &block, false));
+		test_eq_u32("unlock", flash_get_unlock_status(sync.die), nor_sync_set_lock(&sync, &block, false));
 		if (sync.die->program_unit == 1) {
 			test_bytes(&sync, &block);
 		} else {

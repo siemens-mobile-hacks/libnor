@@ -75,8 +75,8 @@ static void test_other_partition(uint32_t offset) {
 	nor_status_t erase_status = nor_sync_erase(&sync, &target).status;
 	port_set_sleep_hook(NULL);
 	timer_stop();
-	test_eq_u32("unlock", NOR_STATUS_DONE, unlock_status);
-	test_eq_u32("unlock the programmed block", NOR_STATUS_DONE, nested_unlock_status);
+	test_eq_u32("unlock", flash_get_unlock_status(sync.die), unlock_status);
+	test_eq_u32("unlock the programmed block", flash_get_unlock_status(sync.die), nested_unlock_status);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, erase_status);
 	test_check("the caller slept", port_sleeps > 1);
 	test_check("programs ran during the erase", programs > 1);
@@ -90,6 +90,10 @@ int main(void) {
 	test_start("NOR that holds running code");
 	test_check("flash found", flash_mount() != 0);
 	nor_die_t *die = &flash_dies[0];
+	if (!die->can_suspend_erase) {
+		test_skip("code in the partition that is erased", "the chip cannot suspend an erase");
+		return test_finish();
+	}
 	nor_block_t target;
 	if (!test_check("three blank blocks found", flash_find_blank_blocks(die, 3, &target)))
 		return test_finish();
@@ -107,7 +111,7 @@ int main(void) {
 	stopwatch_t start = stopwatch_get();
 	timer_start(PERIOD_US, on_tick);
 
-	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(&sync, &target, false));
+	test_eq_u32("unlock", flash_get_unlock_status(die), nor_sync_set_lock(&sync, &target, false));
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS; i++) {
 		nor_result_t result = nor_sync_program(&sync, target.offset + i * die->program_unit * 2, data, die->program_unit * 2);
 		if (result.status != NOR_STATUS_DONE)

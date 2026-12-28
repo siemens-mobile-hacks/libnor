@@ -57,9 +57,37 @@ static const expected_die_t EXPECTED_DIES[] = {
 	},
 };
 
-static const expected_die_t *find_expected(const nor_die_t *die) {
-	for (uint32_t i = 0; i < ARRAY_SIZE(EXPECTED_DIES); i++) {
-		const expected_die_t *expected = &EXPECTED_DIES[i];
+/* The same chips with a primary table that declares fewer features. */
+static const expected_die_t EXPECTED_BASIC_DIES[] = {
+	{
+		"L18 without partitions, suspend, locks and OTP", 0x0089, { 0x880D }, 32 * MIB, 32 * MIB, 64, 1, 0, 0,
+		2, { { 255, 128 * KIB }, { 4, 32 * KIB } },
+	},
+	{
+		"S29WS256N with a table of version 1.3", 0x0001, { 0x227E, 0x2230, 0x2200 }, 32 * MIB, 32 * MIB, 64, 1, 0, 0,
+		3, { { 4, 32 * KIB }, { 254, 128 * KIB }, { 4, 32 * KIB } },
+	},
+};
+
+static uint8_t read_query_byte(const nor_die_t *die, uint32_t word) {
+	volatile uint16_t *flash = (volatile uint16_t *) die->base;
+	flash[0x555] = 0x98;
+	uint8_t value = flash[word];
+	flash[0] = 0xF0;
+	flash[0] = 0xFF;
+	return value;
+}
+
+static bool is_basic(const nor_die_t *die) {
+	uint32_t primary_table = read_query_byte(die, 0x15) | (read_query_byte(die, 0x16) << 8);
+	if (die->command_set == NOR_COMMAND_SET_AMD)
+		return read_query_byte(die, primary_table + 4) == '3';
+	return (read_query_byte(die, primary_table + 5) & (1 << 5)) == 0;
+}
+
+static const expected_die_t *find_expected(const nor_die_t *die, const expected_die_t *dies, uint32_t count) {
+	for (uint32_t i = 0; i < count; i++) {
+		const expected_die_t *expected = &dies[i];
 		if (expected->vid == die->vid && expected->pid[0] == die->pid[0])
 			return expected;
 	}
@@ -114,7 +142,10 @@ int main(void) {
 	test_check("flash found", count != 0);
 	for (uint32_t i = 0; i < count; i++) {
 		const nor_die_t *die = &flash_dies[i];
-		const expected_die_t *expected = find_expected(die);
+		bool is_die_basic = is_basic(die);
+		const expected_die_t *expected = is_die_basic ?
+			find_expected(die, EXPECTED_BASIC_DIES, ARRAY_SIZE(EXPECTED_BASIC_DIES)) :
+			find_expected(die, EXPECTED_DIES, ARRAY_SIZE(EXPECTED_DIES));
 		printf("# die %lu: %04X:%04X:%04X:%04X\n", i, die->vid, die->pid[0], die->pid[1], die->pid[2]);
 		if (!test_check("die is known", expected != NULL))
 			continue;
@@ -126,13 +157,14 @@ int main(void) {
 		test_eq_u32("program unit", expected->program_unit, die->program_unit);
 		test_eq_u32("OTP size", expected->otp_size, die->otp_size);
 		test_eq_u32("append size", expected->program_unit > 1 ? 16 : 0, die->append_size);
-		test_check("locks are supported", die->can_lock);
+		test_eq_u32("locks", !is_die_basic, die->can_lock);
 		test_eq_u32("EFA size", expected->efa_size, die->efa_size);
 		test_eq_u32("region count", expected->region_count, die->region_count);
 		test_eq_memory("regions", expected->regions, die->regions, sizeof(die->regions[0]) * expected->region_count);
 		test_check("the whole die is mapped", flash_is_mapped(die));
-		test_check("erase and program can be suspended", die->can_suspend_erase && die->can_suspend_program);
-		test_check("program inside a suspended erase", die->can_program_in_erase_suspend);
+		test_eq_u32("erase suspend", !is_die_basic || die->command_set == NOR_COMMAND_SET_AMD, die->can_suspend_erase);
+		test_eq_u32("program suspend", !is_die_basic, die->can_suspend_program);
+		test_eq_u32("program inside a suspended erase", !is_die_basic, die->can_program_in_erase_suspend);
 	}
 	static const nor_region_t TOP[] = { { 127, 64 * KIB }, { 8, 8 * KIB } };
 	static const nor_region_t BOTTOM[] = { { 8, 8 * KIB }, { 127, 64 * KIB } };

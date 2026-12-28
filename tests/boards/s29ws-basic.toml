@@ -1,0 +1,28 @@
+[board]
+vendor = "libnor"
+model = "s29ws-basic"
+platform = "siemens"
+
+[soc]
+type = "pmb8876"
+
+[peripheral.FLASH0]
+type = "cfi-flash"
+pins = {
+	CE = "EBU_CS0",
+	OE = "EBU_RD",
+	WE = "EBU_WR",
+	"A[0..23]" = "EBU_A[0..23]",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+# Table version 1.3: one bank, no program suspend, no OTP. An erase suspend allows only reads, no sector locks
+props = { vid = 0x0001, pid = 0x227E, pid2 = 0x2230, pid3 = 0x2200, pri = "50524931331001010000" }
+
+[peripheral.SDRAM]
+type = "sdram"
+pins = {
+	CE = "EBU_CS1",
+	WE = "EBU_WR",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+props = { size = 0x2000000 }

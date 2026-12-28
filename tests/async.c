@@ -82,6 +82,10 @@ int main(void) {
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	nor_sync_t sync = { .die = die };
+	if (!die->can_program_in_erase_suspend) {
+		test_skip("programs during an erase", "the chip cannot do it");
+		return test_finish();
+	}
 	if (!test_check("three blank blocks found", flash_find_blank_blocks(die, 3, &target)))
 		return test_finish();
 	spare = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
