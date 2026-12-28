@@ -3,7 +3,7 @@
 A C11 library that reads, programs and erases parallel NOR flash, also while code runs from the same flash.
 
 - It finds the size, blocks, times and features of the flash through CFI.
-- It supports the Intel (`0x0001`, `0x0003`), Intel M18 (`0x0200`) and AMD (`0x0002`) command sets.
+- It supports the Intel (`0x0001`, `0x0003`), Intel M18 and ST M58PR (`0x0200`) and AMD (`0x0002`) command sets.
 - It needs a 16-bit flash that the CPU sees at one continuous, uncached address range.
 
 ## Use
@@ -33,7 +33,7 @@ bool flash_write_block(uint32_t offset, const uint8_t *data) {
 	return nor_get_block(&die, offset, &block) && nor_block_write(&die, &block, data).status == NOR_STATUS_DONE;
 }
 
-/* The target must be blank. M18 flashes have more rules, see below. */
+/* The target must be blank. M18 and M58PR flashes have more rules, see below. */
 bool flash_append(uint32_t offset, const void *data, uint32_t size) {
 	return nor_sync_program(&die, offset, data, size).status == NOR_STATUS_DONE;
 }
@@ -206,11 +206,11 @@ void flash_on_timer(void) {
 
 Calls for one die must not overlap. [src/nor.h](src/nor.h) and [src/nor-sync.h](src/nor-sync.h) contain the exact rules and all status codes.
 
-## Small writes on M18 flashes
+## Small writes on M18 and M58PR flashes
 
-On most flashes you can program a few bytes at any blank offset. On M18 flashes only some offsets are permitted.
+On most flashes you can program a few bytes at any blank offset. On Intel M18 and ST M58PR flashes (command set `0x0200`) only some offsets are permitted.
 
-An M18 flash divides each block into regions of 1024 bytes (`die.program_unit`). You can use a region in one of two ways:
+These flashes divide each block into regions of 1024 bytes (`die.program_unit`). You can use a region in one of two ways:
 
 | | Full region | Small parts |
 |---|---|---|
