@@ -6,8 +6,6 @@ A C11 library that reads, programs and erases parallel NOR flash, also while cod
 - It supports the Intel (`0x0001`, `0x0003`), Intel M18 (`0x0200`) and AMD (`0x0002`) command sets.
 - It needs a 16-bit flash that the CPU sees at one continuous, uncached address range.
 
-The library is tested only in the [pmb887x-emu](https://github.com/siemens-mobile-hacks/pmb887x-emu) emulator, not on real hardware.
-
 ## Use
 
 ```cmake
@@ -35,7 +33,7 @@ bool flash_write_block(uint32_t offset, const uint8_t *data) {
 	return nor_get_block(&die, offset, &block) && nor_block_write(&die, &block, data).status == NOR_STATUS_DONE;
 }
 
-/* The target must be blank. */
+/* The target must be blank. M18 flashes have more rules, see below. */
 bool flash_append(uint32_t offset, const void *data, uint32_t size) {
 	return nor_sync_program(&die, offset, data, size).status == NOR_STATUS_DONE;
 }
@@ -43,6 +41,7 @@ bool flash_append(uint32_t offset, const void *data, uint32_t size) {
 
 Many flashes lock all blocks at power-on and after a hardware reset.
 Program and erase functions do not change the locks. They return `NOR_STATUS_LOCKED` for a locked block.
+
 For data that changes rarely, unlock the block before a write and lock it again after the write.
 
 Use `nor_sync_read()` if another thread can write to the flash at the same time.
@@ -130,6 +129,7 @@ If no code runs from the flash, `nor_impl_is_code()` and `nor_impl_wait_irq()` r
 
 The CPU cannot read a partition while the flash programs or erases a part of it.
 If the partition contains code, libnor masks the interrupts for this time.
+
 When an interrupt waits, libnor suspends the operation, lets the interrupt run and continues.
 If the flash cannot suspend the operation, the interrupt waits until the end.
 
@@ -206,16 +206,33 @@ void flash_on_timer(void) {
 
 Calls for one die must not overlap. [src/nor.h](src/nor.h) and [src/nor-sync.h](src/nor-sync.h) contain the exact rules and all status codes.
 
-## M18 flashes
+## Small writes on M18 flashes
 
-Do one of these in each unit of `die.program_unit` bytes, not both:
+On most flashes you can program a few bytes at any blank offset. On M18 flashes only some offsets are permitted.
 
-- Program the full unit one time.
-- Program parts of `die.append_size` bytes. Use only parts 0, 2, 4 and so on.
+An M18 flash divides each block into regions of 1024 bytes (`die.program_unit`). You can use a region in one of two ways:
+
+| | Full region | Small parts |
+|---|---|---|
+| Use it for | Large data | Headers and small records |
+| One program writes | All 1024 bytes | 1 to 16 bytes (`die.append_size`) |
+| Programs before the next erase | One | Many |
+| Space for data | 1024 bytes | 512 bytes |
+
+With small parts, only the first 16 bytes of every 32 bytes can contain data:
+
+```text
+offset in the region:  0       16       32       48       64
+                       |  data | unused |  data  | unused | ...
+```
+
+To change from one way to the other, erase the block.
+
+`nor_block_write()` always writes full regions, thus you can ignore these rules if you use only this function.
 
 ## Tests
 
-The tests need a built pmb887x-emu in `../pmb887x-emu` or in `$PMB887X_EMU`, `arm-none-eabi-gcc` and `socat`.
+The tests need a built [pmb887x-emu](https://github.com/siemens-mobile-hacks/pmb887x-emu) in `../pmb887x-emu` or in `$PMB887X_EMU`, `arm-none-eabi-gcc` and `socat`.
 
 ```sh
 tests/run.sh -j 4                  # all tests, all flashes
