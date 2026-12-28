@@ -228,6 +228,23 @@ offset in the region:  0       16       32       48       64
 
 To change from one way to the other, erase the block.
 
+This example adds 16-byte records to an erased, unlocked block. It works on all flashes:
+
+```c
+#define RECORD_SIZE 16
+
+uint32_t log_get_offset(uint32_t index) {
+	uint32_t step = die.append_size != 0 ? 2 * die.append_size : RECORD_SIZE;
+	return LOG_OFFSET + index * step;
+}
+
+bool log_write(uint32_t index, const void *record) {
+	return nor_sync_program(&die, log_get_offset(index), record, RECORD_SIZE).status == NOR_STATUS_DONE;
+}
+```
+
+You can program the same record again to change more bits from 1 to 0, for example to mark it as deleted.
+
 `nor_block_write()` always writes full regions, thus you can ignore these rules if you use only this function.
 
 ## Tests
