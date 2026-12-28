@@ -104,44 +104,10 @@ Obey these rules:
 
 libnor gives the `context` pointer from `nor_sync_t` to each function. Use it for the data of your port.
 
-### System without an OS
+### Example: FreeRTOS
 
+This port also operates when the system executes code from the flash.
 `board_*()` are functions of your system.
-This system has no threads, thus the lock only masks the interrupts.
-
-```c
-#include <nor-sync.h>
-
-static uint32_t irq_state;
-
-__nor_xip uint32_t nor_impl_get_time_us(void *_context) {
-	return board_get_time_us();
-}
-
-__nor_xip void nor_impl_sleep_us(void *_context, uint32_t us) {
-	uint32_t start_us = board_get_time_us();
-	do {
-		board_serve_watchdog();
-	} while (board_get_time_us() - start_us < us);
-}
-
-__nor_xip void nor_impl_lock(void *_context, bool hides_code) {
-	if (hides_code)
-		irq_state = board_mask_irq();
-}
-
-__nor_xip void nor_impl_unlock(void *_context, bool hides_code) {
-	if (hides_code)
-		board_restore_irq(irq_state);
-}
-
-__nor_xip bool nor_impl_wait_irq(void *_context, uint32_t _us) {
-	return board_is_irq_pending();
-}
-```
-
-### FreeRTOS
-
 Use one mutex for each die.
 Do not use the tick counter as the clock. It stops while interrupts are masked.
 
@@ -201,38 +167,6 @@ bool flash_init(volatile void *flash_base) {
 ```
 
 A short wait calls `taskYIELD()`, because a delay of one tick is much longer than one program operation.
-
-### Zephyr
-
-This port is for a die that contains no code that the system executes. Keep `code_size` at 0.
-
-```c
-#include <zephyr/kernel.h>
-
-#include <nor-sync.h>
-
-K_MUTEX_DEFINE(flash_mutex);
-
-uint32_t nor_impl_get_time_us(void *_context) {
-	return (uint32_t) k_ticks_to_us_floor64(k_uptime_ticks());
-}
-
-void nor_impl_sleep_us(void *_context, uint32_t us) {
-	k_usleep(us);
-}
-
-void nor_impl_lock(void *_context, bool _hides_code) {
-	k_mutex_lock(&flash_mutex, K_FOREVER);
-}
-
-void nor_impl_unlock(void *_context, bool _hides_code) {
-	k_mutex_unlock(&flash_mutex);
-}
-
-bool nor_impl_wait_irq(void *_context, uint32_t _us) {
-	return false;
-}
-```
 
 ## Execute code from the flash
 
