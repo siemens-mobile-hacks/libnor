@@ -21,6 +21,7 @@
 
 #define INTEL_FEATURE_SUSPEND_ERASE		(1 << 1)
 #define INTEL_FEATURE_SUSPEND_PROGRAM	(1 << 2)
+#define INTEL_FEATURE_LOCKING			(1 << 5)
 #define INTEL_FEATURE_OTP				(1 << 6)
 #define INTEL_FEATURE_SIMULTANEOUS		(1 << 9)
 #define INTEL_FEATURE_EFA				(1 << 10)
@@ -125,7 +126,7 @@ __nor_xip static void intel_read_features(nor_die_t *die, uint32_t primary_table
 	die->can_program_in_erase_suspend = die->can_suspend_erase &&
 		(suspend_commands & INTEL_SUSPEND_COMMAND_PROGRAM) != 0;
 	die->can_suspend_nested_program = die->can_suspend_program;
-	die->can_lock = true;
+	die->can_lock = (features & INTEL_FEATURE_LOCKING) != 0;
 	if (die->command_set == NOR_COMMAND_SET_INTEL_M18) {
 		die->program_unit = die->buffer_size;
 		die->append_size = INTEL_M18_APPEND_SIZE;

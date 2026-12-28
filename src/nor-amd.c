@@ -123,7 +123,6 @@ __nor_xip static void amd_read_features(nor_die_t *die, uint32_t primary_table) 
 	/* A program may finish before it suspends, and the status does not tell. AMD_RESUME would then start the erase. */
 	die->can_suspend_nested_program = false;
 	die->can_lock = protection_scheme == AMD_ADVANCED_PROTECTION;
-	die->otp_size = AMD_OTP_SIZE;
 	die->status_delay_us = AMD_STATUS_DELAY_US;
 
 	uint32_t minor_version = nor_read_query(die, primary_table + AMD_PRIMARY_MINOR_VERSION, 1);
@@ -131,6 +130,7 @@ __nor_xip static void amd_read_features(nor_die_t *die, uint32_t primary_table) 
 		amd_reverse_regions(die);
 	if (minor_version >= '4') {
 		die->can_suspend_program = nor_read_query(die, primary_table + AMD_PRIMARY_PROGRAM_SUSPEND, 1) != 0;
+		die->otp_size = AMD_OTP_SIZE;
 		die->partition_size = amd_read_partition_size(die, primary_table);
 	}
 }
