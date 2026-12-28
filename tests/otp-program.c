@@ -12,7 +12,6 @@
 #define INTEL_SECOND_OFFSET	0x24
 #define INTEL_SECOND_LOCK	0x12
 #define INTEL_SEGMENT_SIZE	0x10
-/* The emulated AMD chip is a dump of a phone, its customer area is locked. */
 #define AMD_USER_OFFSET		0x110
 #define PERIOD_US			1000
 #define MAX_LATENESS_US		200
@@ -197,11 +196,8 @@ int main(void) {
 		test_refused(die);
 		test_locked(die, die->command_set == NOR_COMMAND_SET_AMD ? 0 : 2);
 		if (die->command_set == NOR_COMMAND_SET_AMD) {
-			if (!is_locked(die, AMD_USER_OFFSET)) {
-				test_program(die, AMD_USER_OFFSET);
-				test_first_lock(die, AMD_USER_OFFSET);
-			}
-			test_locked(die, AMD_USER_OFFSET);
+			test_program(die, AMD_USER_OFFSET);
+			test_first_lock(die, AMD_USER_OFFSET);
 			test_access(die, AMD_USER_OFFSET, NOR_STATUS_LOCKED);
 			continue;
 		}

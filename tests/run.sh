@@ -17,6 +17,8 @@ get_chip_props() {
 		power-cut) echo "strict = true, power-cut-operations = 100" ;;
 		worn) echo "strict = true, wear = 4, time-min = 50, time-max = 100" ;;
 		weak) echo "strict = true, wear = 2, time-min = 100, time-max = 200" ;;
+		otp-program) echo "strict = true, otp-locked = 'off'" ;;
+		otp-locked) echo "strict = true, otp-locked = 'on'" ;;
 		*) echo "strict = true" ;;
 	esac
 }
@@ -83,8 +85,8 @@ shift $((OPTIND - 1))
 tests=("$@")
 
 if [[ -n $phone ]]; then
-	if [[ $1 == otp-program ]]; then
-		echo "otp-program changes the OTP forever, it runs only in the emulator" >&2
+	if [[ $1 == otp-* ]]; then
+		echo "$1 changes the OTP forever, it runs only in the emulator" >&2
 		exit 2
 	fi
 	cmake -S "$tests_dir" -B "$build_dir/$phone" -DBSP_PATH="$emu_dir/bsp" -DBOARD="$phone" -DBOOT=extram >/dev/null
