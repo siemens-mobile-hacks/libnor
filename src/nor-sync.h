@@ -31,13 +31,16 @@ struct nor_sync_t {
  * lock gives the caller the die, unlock returns it. With hides_code lock also masks every interrupt whose handler is in
  * the die, FIQ included, and unlock restores it.
  * sleep_us is called without the lock and may return early. A program without threads serves its watchdog there.
- * is_irq_pending tells that a masked interrupt waits: libnor suspends the operation, unlocks and continues later.
+ * wait_irq is called under the lock with the interrupts masked. It tells whether one of them waits: libnor suspends the
+ * operation, unlocks and continues later. It may sleep up to us before the answer, for example in WFI, which a masked
+ * interrupt ends too. The die does not signal the end of an erase, so a sleep needs a timer. With us 0 it answers at
+ * once.
  */
 uint32_t nor_impl_get_time_us(void *context);
 void nor_impl_sleep_us(void *context, uint32_t us);
 void nor_impl_lock(void *context, bool hides_code);
 void nor_impl_unlock(void *context, bool hides_code);
-bool nor_impl_is_irq_pending(void *context);
+bool nor_impl_wait_irq(void *context, uint32_t us);
 
 nor_status_t nor_sync_read(const nor_sync_t *sync, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size);
@@ -48,6 +51,7 @@ nor_status_t nor_sync_get_lock(const nor_sync_t *sync, const nor_block_t *block,
 nor_status_t nor_sync_efa_read(const nor_sync_t *sync, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_efa_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size);
 nor_status_t nor_sync_otp_read(const nor_sync_t *sync, uint32_t offset, void *data, uint32_t size);
+nor_result_t nor_sync_otp_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size);
 
 #ifdef __cplusplus
 }

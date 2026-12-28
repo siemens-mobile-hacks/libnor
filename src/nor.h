@@ -27,6 +27,8 @@ extern "C" {
 #define NOR_MAX_REGIONS			8
 #define NOR_CFI_DUMP_WORDS		384
 #define NOR_EFA_PROGRAM_SIZE	2
+#define NOR_OTP_PROGRAM_SIZE	2
+#define NOR_MAX_OTP_LOCKS		4
 
 enum nor_status_t {
 	NOR_STATUS_DONE,
@@ -42,6 +44,7 @@ enum nor_status_t {
 	NOR_STATUS_TIMEOUT,
 	NOR_STATUS_NOT_BLANK,
 	NOR_STATUS_MISMATCH,
+	NOR_STATUS_UNSUPPORTED,
 };
 
 enum nor_access_t {
@@ -55,6 +58,12 @@ enum nor_command_set_t {
 	NOR_COMMAND_SET_AMD = 0x0002,
 	NOR_COMMAND_SET_INTEL = 0x0003,
 	NOR_COMMAND_SET_INTEL_M18 = 0x0200,
+};
+
+enum nor_space_t {
+	NOR_SPACE_ARRAY,
+	NOR_SPACE_EFA,
+	NOR_SPACE_OTP,
 };
 
 enum nor_operation_type_t {
@@ -75,6 +84,7 @@ enum nor_operation_state_t {
 typedef enum nor_status_t nor_status_t;
 typedef enum nor_access_t nor_access_t;
 typedef enum nor_command_set_t nor_command_set_t;
+typedef enum nor_space_t nor_space_t;
 typedef enum nor_operation_type_t nor_operation_type_t;
 typedef enum nor_operation_state_t nor_operation_state_t;
 typedef struct nor_driver_t nor_driver_t;
@@ -115,10 +125,12 @@ struct nor_program_t {
 struct nor_operation_t {
 	nor_operation_type_t type;
 	nor_operation_state_t state;
+	nor_space_t space;
 	nor_block_t block;
 	nor_program_t program;
 	uint32_t status_offset;
 	uint16_t expected;
+	uint32_t typical_us;
 	bool is_timed;
 	bool is_resumed;
 	uint32_t resume_us;
@@ -140,18 +152,23 @@ struct nor_die_t {
 	nor_region_t regions[NOR_MAX_REGIONS];
 	uint32_t partition_size;
 	uint32_t program_unit;
+	uint32_t append_size;
 	uint32_t buffer_size;
 	uint32_t efa_size;
 	uint32_t efa_block_size;
 	uint32_t otp_offset;
 	uint32_t otp_size;
+	uint32_t otp_lock_count;
+	uint32_t otp_locks[NOR_MAX_OTP_LOCKS];
 
-	bool has_sector_protection;
+	bool can_lock;
 	bool can_suspend_erase;
 	bool can_suspend_program;
 	bool can_program_in_erase_suspend;
 	bool can_suspend_nested_program;
 
+	uint32_t status_delay_us;
+	uint32_t word_program_typical_us;
 	uint32_t program_typical_us;
 	uint32_t program_timeout_us;
 	uint32_t erase_typical_us;
@@ -183,6 +200,7 @@ nor_access_t nor_get_access(
 );
 nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t now_us);
 
+/* NOR_STATUS_UNSUPPORTED means that libnor does not know the lock commands of the die. */
 nor_status_t nor_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked);
 nor_status_t nor_get_lock(const nor_die_t *die, const nor_block_t *block, bool *is_locked);
 
@@ -191,6 +209,10 @@ nor_status_t nor_get_lock(const nor_die_t *die, const nor_block_t *block, bool *
  *
  * One program operation covers at most nor_get_program_size() bytes. data is not used after the call and must not lie
  * in the partition that is programmed.
+ *
+ * With program_unit above 1 a program covers a whole unit, once between erases. With append_size it may instead cover
+ * bytes inside one part of append_size bytes, any number of times until the erase: only even parts are allowed, odd ones
+ * stay blank. A unit is used in one of the two ways, not in both.
  */
 nor_status_t nor_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block);
@@ -200,18 +222,23 @@ bool nor_efa_get_block(const nor_die_t *die, uint32_t offset, nor_block_t *block
 nor_status_t nor_efa_read(const nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_status_t nor_efa_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 
+/*
+ * The OTP cannot be erased. A program covers one 16-bit word, only clears bits, cannot be suspended and keeps the whole
+ * partition at otp_offset busy. Words that lock the OTP forever, at otp_locks, are refused.
+ */
 nor_status_t nor_otp_read(const nor_die_t *die, uint32_t offset, void *data, uint32_t size);
+nor_status_t nor_otp_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 
 /* Returns the result once; until then a finished operation keeps its slot. */
 nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
 
 /*
- * nor_suspend_start() suspends at once. min_resume_us only limits how often nor_get_access() and nor_get_read_access()
- * ask for a suspend, so that constant reads do not stop an erase.
+ * nor_suspend_start() suspends at once, unless the operation has just finished. min_resume_us only limits how often
+ * nor_get_access() and nor_get_read_access() ask for a suspend, so that constant reads do not stop an erase.
  * NOR_STATUS_DONE from nor_suspend_poll() means that nothing runs: the operation is suspended or has finished.
  * nor_resume() does nothing for a finished operation. An erase waits until the program inside it is done.
  */
-nor_status_t nor_suspend_start(nor_die_t *die);
+nor_status_t nor_suspend_start(nor_die_t *die, uint32_t now_us);
 nor_status_t nor_suspend_poll(nor_die_t *die, uint32_t now_us);
 nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
 

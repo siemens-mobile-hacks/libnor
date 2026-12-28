@@ -54,6 +54,10 @@ shift $((OPTIND - 1))
 tests=("$@")
 
 if [[ -n $phone ]]; then
+	if [[ $1 == otp-program ]]; then
+		echo "otp-program changes the OTP forever, it runs only in the emulator" >&2
+		exit 2
+	fi
 	cmake -S "$tests_dir" -B "$build_dir/$phone" -DBSP_PATH="$emu_dir/bsp" -DBOARD="$phone" -DBOOT=extram >/dev/null
 	cmake --build "$build_dir/$phone" --target "$1" >/dev/null
 	exec "$emu_dir/bsp/boot.sh" "$build_dir/$phone/$1.bin" --device "$port"

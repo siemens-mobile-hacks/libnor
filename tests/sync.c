@@ -54,7 +54,7 @@ static void test_read_keeps_erase_suspended(void) {
 		return;
 	}
 	nor_erase_start(die, &target);
-	nor_suspend_start(die);
+	nor_suspend_start(die, nor_impl_get_time_us(NULL));
 	while (nor_suspend_poll(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_BUSY)
 		continue;
 	port_set_sleep_hook(read_after_program);

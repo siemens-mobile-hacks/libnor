@@ -1,7 +1,5 @@
 #include "nor-driver.h"
 
-#define INTEL_OTP_OFFSET				0x100
-#define INTEL_OTP_SIZE					0x700
 #define INTEL_EFA_SIZE					0x8000
 #define INTEL_EFA_BLOCK_SIZE			0x2000
 #define INTEL_LOCK_STATUS_OFFSET		(0x02 * sizeof(uint16_t))
@@ -10,6 +8,7 @@
 #define INTEL_BUFFER_READY_READS		1000
 #define INTEL_FILL_WORDS				32
 #define INTEL_OTHER_BLOCK_DISTANCE		0x40000
+#define INTEL_M18_APPEND_SIZE			16
 
 #define INTEL_STATUS_BLOCK_LOCKED		(1 << 1)
 #define INTEL_STATUS_PROGRAM_SUSPENDED	(1 << 2)
@@ -32,6 +31,7 @@ enum intel_command_t {
 	INTEL_ERASE_SETUP = 0x20,
 	INTEL_EFA_ERASE_SETUP = 0x24,
 	INTEL_WORD_PROGRAM = 0x40,
+	INTEL_M18_WORD_PROGRAM = 0x41,
 	INTEL_EFA_PROGRAM = 0x44,
 	INTEL_CLEAR_STATUS = 0x50,
 	INTEL_LOCK_SETUP = 0x60,
@@ -40,6 +40,7 @@ enum intel_command_t {
 	INTEL_READ_ID = 0x90,
 	INTEL_READ_EFA = 0x94,
 	INTEL_SUSPEND = 0xB0,
+	INTEL_OTP_PROGRAM = 0xC0,
 	INTEL_CONFIRM = 0xD0,
 	INTEL_RESUME = 0xD0,
 	INTEL_BUFFERED_PROGRAM = 0xE8,
@@ -58,6 +59,8 @@ enum intel_primary_table_t {
 	INTEL_PRIMARY_M18_REGION_LENGTH_BYTES = 2,
 	INTEL_PRIMARY_M18_ERASE_REGION_BYTES = 14,
 };
+
+typedef enum intel_command_t intel_command_t;
 
 __nor_xip static uint32_t intel_read_partition_size(const nor_die_t *die, uint32_t cursor) {
 	bool is_m18 = die->command_set == NOR_COMMAND_SET_INTEL_M18;
@@ -83,6 +86,37 @@ __nor_xip static uint32_t intel_read_partition_size(const nor_die_t *die, uint32
 	return total_size == die->size ? partition_size : die->size;
 }
 
+__nor_xip static uint32_t intel_get_otp_partition(const nor_die_t *die) {
+	bool is_bottom = die->region_count > 1 && die->regions[0].block_size < die->regions[1].block_size;
+	return is_bottom ? 0 : die->size - die->partition_size;
+}
+
+/* The first field describes one factory and one user group with a short lock address, the others count their groups. */
+__nor_xip static uint32_t intel_read_otp_fields(nor_die_t *die, uint32_t cursor, uint32_t field_count) {
+	uint32_t base = nor_read_query(die, cursor, 2);
+	for (uint32_t i = 0; i < field_count; i++) {
+		uint32_t lock = base;
+		uint32_t data_size;
+		if (i == 0) {
+			data_size = ((uint32_t) 1 << nor_read_query(die, cursor + 2, 1)) +
+				((uint32_t) 1 << nor_read_query(die, cursor + 3, 1));
+			cursor += INTEL_PRIMARY_FIRST_PROTECTION_BYTES;
+		} else {
+			lock = nor_read_query(die, cursor, 4);
+			data_size = (nor_read_query(die, cursor + 4, 2) << nor_read_query(die, cursor + 6, 1)) +
+				(nor_read_query(die, cursor + 7, 2) << nor_read_query(die, cursor + 9, 1));
+			cursor += INTEL_PRIMARY_NEXT_PROTECTION_BYTES;
+		}
+		if (i < NOR_MAX_OTP_LOCKS) {
+			die->otp_locks[i] = (lock - base) * sizeof(uint16_t);
+			die->otp_lock_count = i + 1;
+			die->otp_size = die->otp_locks[i] + NOR_OTP_PROGRAM_SIZE + data_size;
+		}
+	}
+	die->otp_offset = base * sizeof(uint16_t);
+	return cursor;
+}
+
 __nor_xip static void intel_read_features(nor_die_t *die, uint32_t primary_table) {
 	uint32_t features = nor_read_query(die, primary_table + INTEL_PRIMARY_FEATURES, 4);
 	uint32_t suspend_commands = nor_read_query(die, primary_table + INTEL_PRIMARY_SUSPEND_COMMANDS, 1);
@@ -91,24 +125,25 @@ __nor_xip static void intel_read_features(nor_die_t *die, uint32_t primary_table
 	die->can_program_in_erase_suspend = die->can_suspend_erase &&
 		(suspend_commands & INTEL_SUSPEND_COMMAND_PROGRAM) != 0;
 	die->can_suspend_nested_program = die->can_suspend_program;
-	if (die->command_set == NOR_COMMAND_SET_INTEL_M18)
+	die->can_lock = true;
+	if (die->command_set == NOR_COMMAND_SET_INTEL_M18) {
 		die->program_unit = die->buffer_size;
+		die->append_size = INTEL_M18_APPEND_SIZE;
+	}
 
 	uint32_t cursor = primary_table + INTEL_PRIMARY_PROTECTION_FIELDS;
 	if ((features & INTEL_FEATURE_OTP) != 0) {
-		die->otp_offset = INTEL_OTP_OFFSET;
-		die->otp_size = INTEL_OTP_SIZE;
 		uint32_t field_count = nor_read_query(die, cursor++, 1);
-		if (field_count != 0) {
-			cursor += INTEL_PRIMARY_FIRST_PROTECTION_BYTES;
-			cursor += (field_count - 1) * INTEL_PRIMARY_NEXT_PROTECTION_BYTES;
-		}
+		if (field_count != 0)
+			cursor = intel_read_otp_fields(die, cursor, field_count);
 	}
 	if ((features & INTEL_FEATURE_SIMULTANEOUS) != 0) {
 		cursor++;
 		uint32_t synchronous_mode_count = nor_read_query(die, cursor++, 1);
 		die->partition_size = intel_read_partition_size(die, cursor + synchronous_mode_count);
 	}
+	if (die->otp_size != 0)
+		die->otp_offset += intel_get_otp_partition(die);
 	if ((features & INTEL_FEATURE_EFA) != 0) {
 		die->efa_size = INTEL_EFA_SIZE;
 		die->efa_block_size = INTEL_EFA_BLOCK_SIZE;
@@ -120,12 +155,16 @@ __nor_xip static void intel_reset(const nor_die_t *die, uint32_t offset) {
 	nor_write_word(die, offset, INTEL_READ_ARRAY);
 }
 
-__nor_xip static void intel_space_enter(const nor_die_t *die, bool is_efa) {
-	nor_write_word(die, 0, is_efa ? INTEL_READ_EFA : INTEL_READ_ID);
+__nor_xip static void intel_space_enter(const nor_die_t *die, nor_space_t space) {
+	if (space == NOR_SPACE_EFA) {
+		nor_write_word(die, 0, INTEL_READ_EFA);
+	} else {
+		nor_write_word(die, die->otp_offset, INTEL_READ_ID);
+	}
 }
 
-__nor_xip static void intel_space_leave(const nor_die_t *die) {
-	nor_write_word(die, 0, INTEL_READ_ARRAY);
+__nor_xip static void intel_space_leave(const nor_die_t *die, nor_space_t space) {
+	nor_write_word(die, space == NOR_SPACE_EFA ? 0 : die->otp_offset, INTEL_READ_ARRAY);
 }
 
 __nor_xip static uint32_t intel_dump_cfi(const nor_die_t *die, uint16_t *words) {
@@ -188,11 +227,23 @@ __nor_xip static void intel_program_abort(const nor_die_t *die, const nor_progra
 	intel_reset(die, program->offset);
 }
 
-__nor_xip static nor_status_t intel_program_start(const nor_die_t *die, bool is_efa, nor_program_t *program) {
+__nor_xip static intel_command_t intel_get_word_command(const nor_die_t *die, nor_space_t space) {
+	switch (space) {
+		case NOR_SPACE_EFA:
+			return INTEL_EFA_PROGRAM;
+		case NOR_SPACE_OTP:
+			return INTEL_OTP_PROGRAM;
+		case NOR_SPACE_ARRAY:
+			break;
+	}
+	return die->command_set == NOR_COMMAND_SET_INTEL_M18 ? INTEL_M18_WORD_PROGRAM : INTEL_WORD_PROGRAM;
+}
+
+__nor_xip static nor_status_t intel_program_start(const nor_die_t *die, nor_space_t space, nor_program_t *program) {
 	program->filled_count = 0;
 	nor_write_word(die, program->offset, INTEL_CLEAR_STATUS);
 	if (program->word_count == 1) {
-		nor_write_word(die, program->offset, is_efa ? INTEL_EFA_PROGRAM : INTEL_WORD_PROGRAM);
+		nor_write_word(die, program->offset, intel_get_word_command(die, space));
 		nor_write_word(die, program->offset, program->first_word);
 		program->filled_count = 1;
 		return NOR_STATUS_DONE;

@@ -1,3 +1,4 @@
+#include <nor-block.h>
 #include <pmb887x.h>
 #include <string.h>
 
@@ -47,6 +48,19 @@ static void test_locked(const nor_sync_t *sync, const nor_block_t *block) {
 	test_eq_memory("data after the error", data, flash + size, size);
 }
 
+static void test_unsupported_lock(nor_sync_t *sync, const nor_block_t *block) {
+	static uint8_t image[256 * 1024];
+	bool is_locked;
+	test_category("Die with unknown lock commands");
+	flash_fill(image, block->size, 0x11);
+	sync->die->can_lock = false;
+	test_eq_u32("unlock is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_set_lock(sync, block, false));
+	test_eq_u32("lock state is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_get_lock(sync, block, &is_locked));
+	test_eq_u32("block is written all the same", NOR_STATUS_DONE, nor_block_write(sync, block, image).status);
+	test_eq_memory("block content", image, flash_get_pointer(sync->die, block->offset), block->size);
+	sync->die->can_lock = true;
+}
+
 static void test_rewrite(const nor_sync_t *sync, const nor_block_t *block) {
 	test_category("Rewrite without an erase");
 	switch (sync->die->command_set) {
@@ -80,6 +94,7 @@ int main(void) {
 		test_arguments(sync.die, &block);
 		test_locked(&sync, &block);
 		test_rewrite(&sync, &block);
+		test_unsupported_lock(&sync, &block);
 		test_eq_u32("erase after the errors", NOR_STATUS_DONE, nor_sync_erase(&sync, &block).status);
 		test_check("block is blank", flash_is_blank(sync.die, block.offset, block.size));
 	}

@@ -51,7 +51,7 @@ static void poll_erase(uint32_t now_us) {
 		return;
 	}
 	bool is_requested = ++ticks % REQUEST_TICKS == 0;
-	if (is_requested && nor_suspend_start(die) == NOR_STATUS_DONE)
+	if (is_requested && nor_suspend_start(die, now_us) == NOR_STATUS_DONE)
 		step = ASYNC_SUSPENDING;
 }
 

@@ -30,7 +30,7 @@ static nor_result_t wait(nor_die_t *die, nor_operation_type_t type) {
 }
 
 static bool suspend(nor_die_t *die) {
-	if (nor_suspend_start(die) != NOR_STATUS_DONE)
+	if (nor_suspend_start(die, now()) != NOR_STATUS_DONE)
 		return false;
 	while (nor_suspend_poll(die, now()) == NOR_STATUS_BUSY)
 		;
@@ -76,6 +76,24 @@ static void test_erase(nor_die_t *die) {
 	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
 	test_check("other blocks are kept", is_equal(die, spare.offset, data) && is_equal(die, scratch.offset, data));
+}
+
+static void test_append(nor_die_t *die) {
+	test_category("Append during an erase");
+	if (die->append_size == 0) {
+		test_skip("append", "the chip programs any size");
+		return;
+	}
+	uint32_t offset = scratch.offset + scratch.size / 2;
+	test_eq_u32("erase starts", NOR_STATUS_DONE, nor_erase_start(die, &target));
+	test_check("erase suspends", suspend(die));
+	for (uint32_t i = 0; i < 2; i++) {
+		test_eq_u32("append starts", NOR_STATUS_DONE, nor_program_start(die, offset + i * 2, data + i * 2, 2));
+		test_eq_u32("append completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
+	}
+	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, now()));
+	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
+	test_eq_memory("appended words", data, flash_get_pointer(die, offset), 4);
 }
 
 static void test_livelock(nor_die_t *die) {
@@ -146,6 +164,7 @@ int main(void) {
 	test_eq_u32("prepare the read block", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
 
 	test_erase(die);
+	test_append(die);
 	test_livelock(die);
 	test_race(die);
 	nor_erase_start(die, &spare);

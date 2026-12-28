@@ -26,7 +26,7 @@ __nor_xip static bool sync_hides_code(const nor_sync_t *sync, uint32_t offset) {
 }
 
 __nor_xip static bool sync_suspend(const nor_sync_t *sync) {
-	if (nor_suspend_start(sync->die) != NOR_STATUS_DONE)
+	if (nor_suspend_start(sync->die, sync_get_time(sync)) != NOR_STATUS_DONE)
 		return false;
 	while (nor_suspend_poll(sync->die, sync_get_time(sync)) == NOR_STATUS_BUSY)
 		continue;
@@ -36,8 +36,9 @@ __nor_xip static bool sync_suspend(const nor_sync_t *sync) {
 /* Called and returns with the lock held. */
 __nor_xip static nor_result_t sync_wait(const nor_sync_t *sync, nor_operation_type_t type, bool hides_code) {
 	nor_die_t *die = sync->die;
-	uint32_t typical_us = type == NOR_OPERATION_ERASE ? die->erase_typical_us : die->program_typical_us;
-	uint32_t delay_us = typical_us / NOR_SYNC_FIRST_DIVISOR;
+	const nor_operation_t *operation = &die->operations[type];
+	uint32_t delay_us = operation->typical_us / NOR_SYNC_FIRST_DIVISOR;
+	uint32_t next_delay_us = operation->typical_us / NOR_SYNC_NEXT_DIVISOR;
 	while (true) {
 		uint32_t now_us = sync_get_time(sync);
 		nor_result_t result = nor_poll(die, type, now_us);
@@ -46,14 +47,16 @@ __nor_xip static nor_result_t sync_wait(const nor_sync_t *sync, nor_operation_ty
 
 		if (!hides_code) {
 			sync_sleep_unlocked(sync, hides_code, delay_us);
-			delay_us = typical_us / NOR_SYNC_NEXT_DIVISOR;
+			delay_us = next_delay_us;
 		} else if (result.status == NOR_STATUS_SUSPENDED) {
 			nor_impl_unlock(sync->context, hides_code);
 			nor_impl_lock(sync->context, hides_code);
 			while (nor_resume(die, type, sync_get_time(sync)) == NOR_STATUS_BUSY)
 				sync_sleep_unlocked(sync, hides_code, NOR_SYNC_RETRY_US);
-		} else if (nor_impl_is_irq_pending(sync->context)) {
-			nor_suspend_start(die);
+		} else {
+			bool can_sleep = type == NOR_OPERATION_ERASE && operation->state == NOR_OPERATION_RUNNING;
+			if (nor_impl_wait_irq(sync->context, can_sleep ? next_delay_us : 0))
+				nor_suspend_start(die, can_sleep ? sync_get_time(sync) : now_us);
 		}
 	}
 }
@@ -104,6 +107,7 @@ __nor_xip nor_status_t nor_sync_read(const nor_sync_t *sync, uint32_t offset, vo
 /* Called and returns with the lock held. */
 __nor_xip static nor_result_t sync_try_program(
 	const nor_sync_t *sync,
+	nor_space_t space,
 	const nor_block_t *target,
 	const uint8_t *data,
 	bool hides_code
@@ -115,13 +119,15 @@ __nor_xip static nor_result_t sync_try_program(
 		return result;
 
 	nor_access_t access = NOR_ACCESS_READY;
-	if (!target->is_efa)
+	if (space == NOR_SPACE_ARRAY)
 		access = nor_get_access(die, NOR_OPERATION_PROGRAM, target->offset, target->size, sync_get_time(sync));
 	if (access == NOR_ACCESS_NEEDS_SUSPEND && !sync_suspend(sync))
 		return result;
 
-	if (target->is_efa) {
+	if (space == NOR_SPACE_EFA) {
 		result.status = nor_efa_program_start(die, target->offset, data, target->size);
+	} else if (space == NOR_SPACE_OTP) {
+		result.status = nor_otp_program_start(die, target->offset, data, target->size);
 	} else if (hides_code) {
 		result.status = nor_program_start_in_parts(die, target->offset, data, target->size);
 	} else {
@@ -134,16 +140,22 @@ __nor_xip static nor_result_t sync_try_program(
 	return result;
 }
 
-__nor_xip static nor_result_t sync_program(const nor_sync_t *sync, const nor_block_t *range, const uint8_t *data) {
-	nor_result_t result = { .status = NOR_STATUS_DONE, .offset = range->offset };
+__nor_xip static nor_result_t sync_program(
+	const nor_sync_t *sync,
+	nor_space_t space,
+	uint32_t offset,
+	const uint8_t *data,
+	uint32_t size
+) {
+	nor_result_t result = { .status = NOR_STATUS_DONE, .offset = offset };
 	uint32_t position = 0;
-	while (position < range->size && result.status == NOR_STATUS_DONE) {
-		nor_block_t target = { .offset = range->offset + position, .size = NOR_EFA_PROGRAM_SIZE, .is_efa = range->is_efa };
-		if (!range->is_efa)
-			target.size = nor_get_program_size(sync->die, target.offset, range->size - position);
-		bool hides_code = sync_hides_code(sync, target.offset);
+	while (position < size && result.status == NOR_STATUS_DONE) {
+		nor_block_t target = { .offset = offset + position, .size = NOR_MIN_PROGRAM_SIZE };
+		if (space == NOR_SPACE_ARRAY)
+			target.size = nor_get_program_size(sync->die, target.offset, size - position);
+		bool hides_code = sync_hides_code(sync, space == NOR_SPACE_OTP ? sync->die->otp_offset : target.offset);
 		nor_impl_lock(sync->context, hides_code);
-		while ((result = sync_try_program(sync, &target, data + position, hides_code)).status == NOR_STATUS_BUSY)
+		while ((result = sync_try_program(sync, space, &target, data + position, hides_code)).status == NOR_STATUS_BUSY)
 			sync_sleep_unlocked(sync, hides_code, NOR_SYNC_RETRY_US);
 		nor_impl_unlock(sync->context, hides_code);
 		position += target.size;
@@ -152,15 +164,19 @@ __nor_xip static nor_result_t sync_program(const nor_sync_t *sync, const nor_blo
 }
 
 __nor_xip nor_result_t nor_sync_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size) {
-	nor_block_t range = { .offset = offset, .size = size };
-	return sync_program(sync, &range, (const uint8_t *) data);
+	return sync_program(sync, NOR_SPACE_ARRAY, offset, (const uint8_t *) data, size);
 }
 
 __nor_xip nor_result_t nor_sync_efa_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size) {
-	nor_block_t range = { .offset = offset, .size = size, .is_efa = true };
 	if (offset % NOR_EFA_PROGRAM_SIZE != 0 || size % NOR_EFA_PROGRAM_SIZE != 0)
 		return (nor_result_t) { .status = NOR_STATUS_INVALID, .offset = offset };
-	return sync_program(sync, &range, (const uint8_t *) data);
+	return sync_program(sync, NOR_SPACE_EFA, offset, (const uint8_t *) data, size);
+}
+
+__nor_xip nor_result_t nor_sync_otp_program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size) {
+	if (!nor_is_otp_writable(sync->die, offset, size))
+		return (nor_result_t) { .status = NOR_STATUS_INVALID, .offset = offset };
+	return sync_program(sync, NOR_SPACE_OTP, offset, (const uint8_t *) data, size);
 }
 
 __nor_xip nor_result_t nor_sync_erase(const nor_sync_t *sync, const nor_block_t *block) {

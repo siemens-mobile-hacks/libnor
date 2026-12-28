@@ -9,6 +9,8 @@
 bool port_is_locked;
 bool port_has_lock_error;
 uint32_t port_sleeps;
+uint32_t port_masked_sleeps;
+static bool port_can_sleep_masked;
 static bool port_irq_was_disabled;
 static port_hook_t port_sleep_hook;
 
@@ -42,8 +44,17 @@ __nor_xip void nor_impl_unlock(__attribute__((unused)) void *_context, bool hide
 		cpu_enable_irq(!port_irq_was_disabled);
 }
 
-__nor_xip bool nor_impl_is_irq_pending(__attribute__((unused)) void *_context) {
+__nor_xip bool nor_impl_wait_irq(__attribute__((unused)) void *_context, uint32_t us) {
+	if (us != 0 && port_can_sleep_masked) {
+		timer_sleep_masked(us);
+		port_masked_sleeps++;
+	}
 	return timer_is_pending();
+}
+
+void port_enable_masked_sleep(void) {
+	timer_init_sleep();
+	port_can_sleep_masked = true;
 }
 
 void port_set_sleep_hook(port_hook_t hook) {

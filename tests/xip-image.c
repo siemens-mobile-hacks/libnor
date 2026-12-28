@@ -1,6 +1,7 @@
 #include "xip-image.h"
 
 #include <pmb887x.h>
+#include <stopwatch.h>
 #include <string.h>
 #include <test.h>
 
@@ -13,6 +14,7 @@
 #define FREQUENT_ERASE_PERIOD_US	300
 #define MAX_LATENESS_US				200
 #define PROGRAM_CHUNKS				50
+#define SLEEPS_PER_TYPICAL_ERASE	16
 #define DATA_SIZE					2048
 #define NOR_IMAGE_OFFSET			0x100000
 
@@ -29,24 +31,42 @@ static void on_tick(void) {
 	irqs++;
 }
 
-static nor_status_t program_chunks(const nor_sync_t *sync, uint32_t offset, uint32_t size, uint32_t period_us) {
+static nor_status_t program_chunks(
+	const nor_sync_t *sync,
+	uint32_t offset,
+	uint32_t size,
+	uint32_t step,
+	uint32_t period_us
+) {
 	nor_status_t status = NOR_STATUS_DONE;
 	irqs = 0;
 	worst_lateness_us = 0;
 	timer_start(period_us, on_tick);
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS && status == NOR_STATUS_DONE; i++)
-		status = nor_sync_program(sync, offset + i * size, data, size).status;
+		status = nor_sync_program(sync, offset + i * step, data, size).status;
 	timer_stop();
 	printf("# program, period %lu us: %lu interrupts, worst lateness %lu us\n", period_us, irqs, worst_lateness_us);
 	return status;
 }
 
-static bool are_chunks_written(const nor_die_t *die, uint32_t offset, uint32_t size) {
+static bool are_chunks_written(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t step) {
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS; i++) {
-		if (memcmp(flash_get_pointer(die, offset + i * size), data, size) != 0)
+		if (memcmp(flash_get_pointer(die, offset + i * step), data, size) != 0)
 			return false;
 	}
 	return true;
+}
+
+static void test_append(const nor_sync_t *sync, uint32_t offset) {
+	uint32_t part = sync->die->append_size;
+	if (part == 0) {
+		test_skip("append under interrupts", "the chip programs any size");
+		return;
+	}
+	test_eq_u32("append with frequent interrupts", NOR_STATUS_DONE,
+		program_chunks(sync, offset, part, 2 * part, FREQUENT_PROGRAM_PERIOD_US));
+	test_check("appended data is written", are_chunks_written(sync->die, offset, part, 2 * part));
+	test_check("interrupts were not late during the append", worst_lateness_us <= MAX_LATENESS_US);
 }
 
 static nor_status_t erase_with_interrupts(const nor_sync_t *sync, const nor_block_t *block, uint32_t period_us) {
@@ -63,7 +83,7 @@ static nor_status_t erase_with_interrupts(const nor_sync_t *sync, const nor_bloc
 __nor_xip __attribute__((noinline)) static bool start_suspended_erase(nor_die_t *die, const nor_block_t *block) {
 	if (nor_erase_start(die, block) != NOR_STATUS_DONE)
 		return false;
-	bool is_suspending = nor_suspend_start(die) == NOR_STATUS_DONE;
+	bool is_suspending = nor_suspend_start(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_DONE;
 	while (nor_suspend_poll(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_BUSY)
 		continue;
 	return is_suspending;
@@ -103,10 +123,10 @@ static void test_program_in_erase(const nor_sync_t *sync, const nor_block_t *era
 	}
 	test_check("erase is suspended", start_suspended_erase(die, erased));
 	test_eq_u32("program inside the erase", NOR_STATUS_DONE,
-		program_chunks(sync, offset, size, FREQUENT_PROGRAM_PERIOD_US));
+		program_chunks(sync, offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
 	test_check("interrupts were not late inside the erase", worst_lateness_us <= MAX_LATENESS_US);
 	test_eq_u32("the outer erase completes", NOR_STATUS_DONE, finish_erase(die));
-	test_check("data is written inside the erase", are_chunks_written(die, offset, size));
+	test_check("data is written inside the erase", are_chunks_written(die, offset, size, size));
 	test_check("block of the outer erase is blank", flash_is_blank(die, erased->offset, erased->size));
 }
 
@@ -123,19 +143,22 @@ void xip_image_run(const nor_block_t *code) {
 	flash_fill(data, sizeof(data), 0x35);
 	uint32_t size = die->buffer_size * 2;
 	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(&sync, &target, false));
-	test_eq_u32("program", NOR_STATUS_DONE, program_chunks(&sync, target.offset, size, PERIOD_US));
-	test_check("data is written", are_chunks_written(die, target.offset, size));
+	test_eq_u32("program", NOR_STATUS_DONE, program_chunks(&sync, target.offset, size, size, PERIOD_US));
+	test_check("data is written", are_chunks_written(die, target.offset, size, size));
 	test_check("interrupts were not late during the program", worst_lateness_us <= MAX_LATENESS_US);
 
 	uint32_t second_offset = target.offset + PROGRAM_CHUNKS * size;
 	test_eq_u32("program with frequent interrupts", NOR_STATUS_DONE,
-		program_chunks(&sync, second_offset, size, FREQUENT_PROGRAM_PERIOD_US));
-	test_check("data is written with frequent interrupts", are_chunks_written(die, second_offset, size));
+		program_chunks(&sync, second_offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
+	test_check("data is written with frequent interrupts", are_chunks_written(die, second_offset, size, size));
 	test_check("frequent interrupts were not late", worst_lateness_us <= MAX_LATENESS_US);
+
+	test_append(&sync, second_offset + PROGRAM_CHUNKS * size);
 
 	uint32_t code_tail = code->offset + code->size - PROGRAM_CHUNKS * size;
 	test_program_in_erase(&sync, &target, code_tail, size);
 
+	port_enable_masked_sleep();
 	test_eq_u32("fill the block again", NOR_STATUS_DONE, nor_sync_program(&sync, target.offset, data, size).status);
 	test_eq_u32("erase", NOR_STATUS_DONE, erase_with_interrupts(&sync, &target, PERIOD_US));
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
@@ -148,4 +171,13 @@ void xip_image_run(const nor_block_t *code) {
 		erase_with_interrupts(&sync, &target, FREQUENT_ERASE_PERIOD_US));
 	test_check("block is blank after frequent interrupts", flash_is_blank(die, target.offset, target.size));
 	test_check("frequent interrupts were not late during the erase", worst_lateness_us <= MAX_LATENESS_US);
+
+	test_eq_u32("fill the block for the quiet erase", NOR_STATUS_DONE,
+		nor_sync_program(&sync, target.offset, data, size).status);
+	port_masked_sleeps = 0;
+	stopwatch_t start = stopwatch_get();
+	test_eq_u32("erase without interrupts", NOR_STATUS_DONE, nor_sync_erase(&sync, &target).status);
+	printf("# quiet erase: %lu ms, %lu sleeps\n", stopwatch_elapsed_ms(start), port_masked_sleeps);
+	test_check("quiet erase slept", port_masked_sleeps > 1 && port_masked_sleeps <= 2 * SLEEPS_PER_TYPICAL_ERASE);
+	test_check("block is blank after the quiet erase", flash_is_blank(die, target.offset, target.size));
 }

@@ -34,6 +34,36 @@ static void test_bytes(const nor_sync_t *sync, const nor_block_t *block) {
 	test_eq_memory("unaligned read", source + 123, readback, sizeof(readback));
 }
 
+static nor_status_t append(const nor_sync_t *sync, uint32_t offset, const void *bytes, uint32_t size) {
+	return nor_sync_program(sync, offset, bytes, size).status;
+}
+
+static void test_append(const nor_sync_t *sync, const nor_block_t *block) {
+	uint32_t part = sync->die->append_size;
+	uint32_t unit = sync->die->program_unit;
+	uint32_t offset = block->offset + 4 * unit;
+	const uint8_t *flash = flash_get_pointer(sync->die, offset);
+
+	test_category("Appending to a unit");
+	memset(expected, 0xFF, unit);
+	memcpy(expected, "\x7F\xFF\x34\x12", 4);
+	test_eq_u32("word", NOR_STATUS_DONE, append(sync, offset, "\xFF\xFF", 2));
+	test_eq_u32("next word", NOR_STATUS_DONE, append(sync, offset + 2, "\x34\x12", 2));
+	test_eq_u32("clear a bit of the first word", NOR_STATUS_DONE, append(sync, offset, "\x7F", 1));
+	test_eq_memory("both words", expected, flash, unit);
+	memcpy(expected + 2 * part, source, part);
+	memcpy(expected + 4 * part + 3, source, 6);
+	test_eq_u32("whole part", NOR_STATUS_DONE, append(sync, offset + 2 * part, source, part));
+	test_eq_u32("unaligned bytes", NOR_STATUS_DONE, append(sync, offset + 4 * part + 3, source, 6));
+	test_eq_u32("odd part is refused", NOR_STATUS_INVALID, append(sync, offset + part, source, 2));
+	test_eq_u32("range across parts is refused", NOR_STATUS_INVALID, append(sync, offset + part - 2, source, 4));
+	test_eq_memory("only the parts changed", expected, flash, unit);
+	test_eq_u32("whole unit after an append", NOR_STATUS_REGION_REWRITE, append(sync, offset, source, unit));
+	test_eq_u32("append to a whole unit", NOR_STATUS_REGION_REWRITE, append(sync, block->offset + unit, source, 2));
+	test_eq_memory("the unit is kept", expected, flash, unit);
+	test_eq_memory("the whole unit is kept", source, flash_get_pointer(sync->die, block->offset + unit), unit);
+}
+
 static void test_units(const nor_sync_t *sync, const nor_block_t *block) {
 	uint32_t unit = sync->die->program_unit;
 	test_category("Program units");
@@ -62,6 +92,7 @@ int main(void) {
 			test_bytes(&sync, &block);
 		} else {
 			test_units(&sync, &block);
+			test_append(&sync, &block);
 		}
 		test_eq_u32("erase", NOR_STATUS_DONE, nor_sync_erase(&sync, &block).status);
 		test_check("block is blank", flash_is_blank(sync.die, block.offset, block.size));

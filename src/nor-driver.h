@@ -7,15 +7,17 @@
 #define NOR_MIN_PROGRAM_SIZE	((uint32_t) sizeof(uint16_t))
 
 struct nor_driver_t {
+	/* The status looks the same after the end of an operation and after a suspend. */
+	bool is_suspend_ambiguous;
 	void (*read_features)(nor_die_t *die, uint32_t primary_table);
 	void (*read_id)(nor_die_t *die);
 	uint32_t (*dump_cfi)(const nor_die_t *die, uint16_t *words);
 	void (*reset)(const nor_die_t *die, uint32_t offset);
-	void (*space_enter)(const nor_die_t *die, bool is_efa);
-	void (*space_leave)(const nor_die_t *die);
+	void (*space_enter)(const nor_die_t *die, nor_space_t space);
+	void (*space_leave)(const nor_die_t *die, nor_space_t space);
 	void (*set_lock)(const nor_die_t *die, const nor_block_t *block, bool is_locked);
 	bool (*is_locked)(const nor_die_t *die, const nor_block_t *block);
-	nor_status_t (*program_start)(const nor_die_t *die, bool is_efa, nor_program_t *program);
+	nor_status_t (*program_start)(const nor_die_t *die, nor_space_t space, nor_program_t *program);
 	void (*program_fill)(const nor_die_t *die, nor_program_t *program);
 	void (*program_abort)(const nor_die_t *die, const nor_program_t *program);
 	void (*erase_start)(const nor_die_t *die, const nor_block_t *block);
@@ -33,6 +35,8 @@ extern const nor_driver_t nor_amd_driver;
  * again.
  */
 nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
+
+bool nor_is_otp_writable(const nor_die_t *die, uint32_t offset, uint32_t size);
 
 uint32_t nor_read_query(const nor_die_t *die, uint32_t word, uint32_t byte_count);
 

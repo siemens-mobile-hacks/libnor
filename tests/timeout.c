@@ -30,7 +30,7 @@ static void test_suspended_time(nor_die_t *die, const nor_block_t *block) {
 	test_category("Suspended time");
 	die->erase_timeout_us = 2 * die->erase_typical_us;
 	nor_erase_start(die, block);
-	test_eq_u32("suspend", NOR_STATUS_DONE, nor_suspend_start(die));
+	test_eq_u32("suspend", NOR_STATUS_DONE, nor_suspend_start(die, nor_impl_get_time_us(NULL)));
 	while (nor_suspend_poll(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_BUSY)
 		;
 	test_eq_u32("erase is suspended", NOR_STATUS_SUSPENDED,

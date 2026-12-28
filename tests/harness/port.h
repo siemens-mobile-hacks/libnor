@@ -7,5 +7,7 @@ typedef void (*port_hook_t)(uint32_t sleep_us);
 extern bool port_is_locked;
 extern bool port_has_lock_error;
 extern uint32_t port_sleeps;
+extern uint32_t port_masked_sleeps;
 
 void port_set_sleep_hook(port_hook_t hook);
+void port_enable_masked_sleep(void);

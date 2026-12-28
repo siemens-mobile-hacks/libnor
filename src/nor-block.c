@@ -91,7 +91,7 @@ __nor_xip nor_result_t nor_block_write(const nor_sync_t *sync, const nor_block_t
 		return result;
 
 	result.status = nor_sync_set_lock(sync, block, false);
-	if (result.status != NOR_STATUS_DONE)
+	if (result.status != NOR_STATUS_DONE && result.status != NOR_STATUS_UNSUPPORTED)
 		return result;
 
 	bool needs_erase = block_needs_erase(sync, block, data);

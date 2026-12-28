@@ -31,7 +31,7 @@ static nor_result_t wait(nor_die_t *die, nor_operation_type_t type) {
 
 static uint32_t suspend(nor_die_t *die) {
 	stopwatch_t start = stopwatch_get();
-	nor_suspend_start(die);
+	nor_suspend_start(die, now());
 	while (nor_suspend_poll(die, now()) == NOR_STATUS_BUSY)
 		;
 	return stopwatch_elapsed_us(start);
