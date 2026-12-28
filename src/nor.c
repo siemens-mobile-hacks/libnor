@@ -1,0 +1,534 @@
+#include "nor.h"
+
+#include <stddef.h>
+#include <string.h>
+
+#include "nor-driver.h"
+
+#define NOR_QUERY_SIGNATURE			0x595251
+#define NOR_TIMEOUT_MARGIN			4
+#define NOR_MAX_PROGRAM_EXPONENT	28
+#define NOR_MAX_ERASE_EXPONENT		20
+#define NOR_US_PER_MS				1000
+#define NOR_MIN_RESUME_US			500
+#define NOR_RESET_AMD				0xF0
+#define NOR_RESET_INTEL				0xFF
+
+enum nor_query_word_t {
+	NOR_QUERY_SIGNATURE_WORD = 0x10,
+	NOR_QUERY_COMMAND_SET = 0x13,
+	NOR_QUERY_PRIMARY_TABLE = 0x15,
+	NOR_QUERY_WORD_PROGRAM_TYPICAL_US = 0x1F,
+	NOR_QUERY_BUFFER_PROGRAM_TYPICAL_US = 0x20,
+	NOR_QUERY_BLOCK_ERASE_TYPICAL_MS = 0x21,
+	NOR_QUERY_WORD_PROGRAM_MAX_FACTOR = 0x23,
+	NOR_QUERY_BUFFER_PROGRAM_MAX_FACTOR = 0x24,
+	NOR_QUERY_BLOCK_ERASE_MAX_FACTOR = 0x25,
+	NOR_QUERY_DEVICE_SIZE = 0x27,
+	NOR_QUERY_WRITE_BUFFER_SIZE = 0x2A,
+	NOR_QUERY_REGION_COUNT = 0x2C,
+	NOR_QUERY_REGIONS = 0x2D,
+};
+
+__nor_xip uint32_t nor_read_query(const nor_die_t *die, uint32_t word, uint32_t byte_count) {
+	uint32_t value = 0;
+	for (uint32_t i = 0; i < byte_count; i++)
+		value |= (uint32_t) (nor_read_word(die, (word + i) * sizeof(uint16_t)) & 0xFF) << (i * 8);
+	return value;
+}
+
+__nor_xip static void nor_reset_any(const nor_die_t *die) {
+	nor_write_word(die, 0, NOR_RESET_AMD);
+	nor_write_word(die, 0, NOR_RESET_INTEL);
+}
+
+__nor_xip static bool nor_read_geometry(nor_die_t *die) {
+	uint32_t size_log2 = nor_read_query(die, NOR_QUERY_DEVICE_SIZE, 1);
+	uint32_t buffer_size_log2 = nor_read_query(die, NOR_QUERY_WRITE_BUFFER_SIZE, 2);
+	die->region_count = nor_read_query(die, NOR_QUERY_REGION_COUNT, 1);
+	if (size_log2 >= 32 || buffer_size_log2 >= size_log2)
+		return false;
+	if (die->region_count == 0 || die->region_count > NOR_MAX_REGIONS)
+		return false;
+
+	die->size = (uint32_t) 1 << size_log2;
+	die->buffer_size = buffer_size_log2 == 0 ? NOR_MIN_PROGRAM_SIZE : (uint32_t) 1 << buffer_size_log2;
+	uint32_t remaining_size = die->size;
+	for (uint32_t i = 0; i < die->region_count; i++) {
+		nor_region_t *region = &die->regions[i];
+		uint32_t encoded = nor_read_query(die, NOR_QUERY_REGIONS + i * 4, 4);
+		region->block_count = (encoded & 0xFFFF) + 1;
+		region->block_size = (encoded >> 16) * 256;
+		if (region->block_size == 0 || region->block_size % die->buffer_size != 0)
+			return false;
+		if (region->block_count > remaining_size / region->block_size)
+			return false;
+		remaining_size -= region->block_count * region->block_size;
+	}
+	return remaining_size == 0;
+}
+
+__nor_xip static bool nor_read_times(nor_die_t *die) {
+	bool has_buffer = die->buffer_size > NOR_MIN_PROGRAM_SIZE;
+	uint32_t program_typical = nor_read_query(
+		die, has_buffer ? NOR_QUERY_BUFFER_PROGRAM_TYPICAL_US : NOR_QUERY_WORD_PROGRAM_TYPICAL_US, 1
+	);
+	uint32_t program_max = program_typical + nor_read_query(
+		die, has_buffer ? NOR_QUERY_BUFFER_PROGRAM_MAX_FACTOR : NOR_QUERY_WORD_PROGRAM_MAX_FACTOR, 1
+	);
+	uint32_t erase_typical = nor_read_query(die, NOR_QUERY_BLOCK_ERASE_TYPICAL_MS, 1);
+	uint32_t erase_max = erase_typical + nor_read_query(die, NOR_QUERY_BLOCK_ERASE_MAX_FACTOR, 1);
+	if (program_typical == 0 || program_max > NOR_MAX_PROGRAM_EXPONENT)
+		return false;
+	if (erase_typical == 0 || erase_max > NOR_MAX_ERASE_EXPONENT)
+		return false;
+
+	die->program_typical_us = (uint32_t) 1 << program_typical;
+	die->program_timeout_us = (((uint32_t) 1 << program_max) + NOR_US_PER_MS) * NOR_TIMEOUT_MARGIN;
+	die->erase_typical_us = ((uint32_t) 1 << erase_typical) * NOR_US_PER_MS;
+	die->erase_timeout_us = ((uint32_t) 1 << erase_max) * NOR_US_PER_MS * NOR_TIMEOUT_MARGIN;
+	die->min_resume_us = NOR_MIN_RESUME_US;
+	return true;
+}
+
+__nor_xip static const nor_driver_t *nor_find_driver(nor_command_set_t command_set) {
+	switch (command_set) {
+		case NOR_COMMAND_SET_INTEL_EXTENDED:
+		case NOR_COMMAND_SET_INTEL:
+		case NOR_COMMAND_SET_INTEL_M18:
+			return &nor_intel_driver;
+		case NOR_COMMAND_SET_AMD:
+			return &nor_amd_driver;
+	}
+	return NULL;
+}
+
+__nor_xip static bool nor_read_cfi(nor_die_t *die) {
+	if (nor_read_query(die, NOR_QUERY_SIGNATURE_WORD, 3) != NOR_QUERY_SIGNATURE)
+		return false;
+	die->command_set = (nor_command_set_t) nor_read_query(die, NOR_QUERY_COMMAND_SET, 2);
+	die->driver = nor_find_driver(die->command_set);
+	if (die->driver == NULL || !nor_read_geometry(die) || !nor_read_times(die))
+		return false;
+
+	die->partition_size = die->size;
+	die->program_unit = 1;
+	die->driver->read_features(die, nor_read_query(die, NOR_QUERY_PRIMARY_TABLE, 2));
+	return true;
+}
+
+__nor_xip bool nor_probe(nor_die_t *die, volatile void *base) {
+	memset(die, 0, sizeof(*die));
+	die->base = (volatile uint8_t *) base;
+	die->operations[NOR_OPERATION_PROGRAM].type = NOR_OPERATION_PROGRAM;
+	die->operations[NOR_OPERATION_ERASE].type = NOR_OPERATION_ERASE;
+
+	nor_reset_any(die);
+	nor_write_word(die, NOR_QUERY_OFFSET, NOR_READ_QUERY);
+	bool is_supported = nor_read_cfi(die);
+	nor_reset_any(die);
+	if (is_supported)
+		die->driver->read_id(die);
+	return is_supported;
+}
+
+__nor_xip void nor_reset(nor_die_t *die) {
+	for (uint32_t offset = 0; offset < die->size; offset += die->partition_size)
+		die->driver->reset(die, offset);
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++)
+		die->operations[i].state = NOR_OPERATION_IDLE;
+}
+
+__nor_xip uint32_t nor_dump_cfi(const nor_die_t *die, uint16_t words[NOR_CFI_DUMP_WORDS]) {
+	return die->driver->dump_cfi(die, words);
+}
+
+__nor_xip static bool nor_is_active(const nor_operation_t *operation) {
+	return operation->state == NOR_OPERATION_FILLING || operation->state == NOR_OPERATION_RUNNING ||
+		operation->state == NOR_OPERATION_SUSPENDING;
+}
+
+__nor_xip static bool nor_is_unfinished(const nor_operation_t *operation) {
+	return nor_is_active(operation) || operation->state == NOR_OPERATION_SUSPENDED;
+}
+
+__nor_xip static bool nor_is_idle(const nor_die_t *die) {
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++) {
+		if (nor_is_unfinished(&die->operations[i]))
+			return false;
+	}
+	return true;
+}
+
+__nor_xip static const nor_operation_t *nor_find_active(const nor_die_t *die) {
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++) {
+		if (nor_is_active(&die->operations[i]))
+			return &die->operations[i];
+	}
+	return NULL;
+}
+
+__nor_xip static bool nor_is_range_valid(uint32_t limit, uint32_t offset, uint32_t size) {
+	return size != 0 && offset < limit && size <= limit - offset;
+}
+
+__nor_xip static bool nor_is_overlapping(uint32_t first, uint32_t first_size, uint32_t second, uint32_t second_size) {
+	return first - second < second_size || second - first < first_size;
+}
+
+__nor_xip static bool nor_is_target(const nor_die_t *die, uint32_t offset, uint32_t size) {
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++) {
+		const nor_operation_t *operation = &die->operations[i];
+		if (!nor_is_unfinished(operation) || operation->block.is_efa)
+			continue;
+		if (nor_is_overlapping(offset, size, operation->block.offset, operation->block.size))
+			return true;
+	}
+	return false;
+}
+
+__nor_xip bool nor_get_block(const nor_die_t *die, uint32_t offset, nor_block_t *block) {
+	uint32_t region_offset = 0;
+	for (uint32_t i = 0; i < die->region_count; i++) {
+		const nor_region_t *region = &die->regions[i];
+		uint32_t region_size = region->block_count * region->block_size;
+		if (offset - region_offset < region_size) {
+			block->offset = offset - (offset - region_offset) % region->block_size;
+			block->size = region->block_size;
+			block->is_efa = false;
+			return true;
+		}
+		region_offset += region_size;
+	}
+	return false;
+}
+
+__nor_xip bool nor_efa_get_block(const nor_die_t *die, uint32_t offset, nor_block_t *block) {
+	if (offset >= die->efa_size)
+		return false;
+	block->offset = offset - offset % die->efa_block_size;
+	block->size = die->efa_block_size;
+	block->is_efa = true;
+	return true;
+}
+
+__nor_xip uint32_t nor_get_program_size(const nor_die_t *die, uint32_t offset, uint32_t size) {
+	uint32_t available = die->buffer_size - offset % die->buffer_size;
+	return size < available ? size : available;
+}
+
+__nor_xip static bool nor_can_suspend(const nor_die_t *die, const nor_operation_t *operation) {
+	if (operation->state == NOR_OPERATION_FILLING)
+		return true;
+	if (operation->state != NOR_OPERATION_RUNNING || operation->block.is_efa)
+		return false;
+	if (operation->type == NOR_OPERATION_ERASE)
+		return die->can_suspend_erase;
+	bool is_nested = die->operations[NOR_OPERATION_ERASE].state == NOR_OPERATION_SUSPENDED;
+	return die->can_suspend_program && (!is_nested || die->can_suspend_nested_program);
+}
+
+__nor_xip static nor_access_t nor_get_suspend_access(
+	const nor_die_t *die,
+	const nor_operation_t *operation,
+	uint32_t now_us
+) {
+	if (!nor_can_suspend(die, operation))
+		return NOR_ACCESS_WAIT;
+	if (operation->is_resumed && now_us - operation->resume_us < die->min_resume_us)
+		return NOR_ACCESS_WAIT;
+	return NOR_ACCESS_NEEDS_SUSPEND;
+}
+
+__nor_xip nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t now_us) {
+	if (nor_is_target(die, offset, size))
+		return NOR_ACCESS_WAIT;
+	const nor_operation_t *active = nor_find_active(die);
+	if (active == NULL)
+		return NOR_ACCESS_READY;
+
+	uint32_t partition = active->block.offset - active->block.offset % die->partition_size;
+	if (!nor_is_overlapping(offset, size, partition, die->partition_size))
+		return NOR_ACCESS_READY;
+	return nor_get_suspend_access(die, active, now_us);
+}
+
+__nor_xip nor_access_t nor_get_access(
+	const nor_die_t *die,
+	nor_operation_type_t type,
+	uint32_t offset,
+	uint32_t size,
+	uint32_t now_us
+) {
+	if (die->operations[type].state != NOR_OPERATION_IDLE)
+		return NOR_ACCESS_WAIT;
+	if (nor_is_idle(die))
+		return NOR_ACCESS_READY;
+
+	const nor_operation_t *erase = &die->operations[NOR_OPERATION_ERASE];
+	if (type == NOR_OPERATION_ERASE || !die->can_program_in_erase_suspend || nor_is_target(die, offset, size))
+		return NOR_ACCESS_WAIT;
+	if (erase->state == NOR_OPERATION_SUSPENDED)
+		return NOR_ACCESS_READY;
+	return nor_get_suspend_access(die, erase, now_us);
+}
+
+__nor_xip static nor_status_t nor_read_space(const nor_die_t *die, bool is_efa, uint32_t offset, void *data, uint32_t size) {
+	if (!nor_is_range_valid(is_efa ? die->efa_size : die->otp_size, offset, size))
+		return NOR_STATUS_INVALID;
+	if (!nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+
+	uint8_t *bytes = (uint8_t *) data;
+	uint32_t base = is_efa ? 0 : die->otp_offset;
+	die->driver->space_enter(die, is_efa);
+	for (uint32_t i = 0; i < size; i++) {
+		uint32_t address = base + offset + i;
+		bytes[i] = nor_read_word(die, address & ~(uint32_t) 1) >> ((address & 1) * 8);
+	}
+	die->driver->space_leave(die);
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip nor_status_t nor_efa_read(const nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
+	return nor_read_space(die, true, offset, data, size);
+}
+
+__nor_xip nor_status_t nor_otp_read(const nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
+	return nor_read_space(die, false, offset, data, size);
+}
+
+__nor_xip nor_status_t nor_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked) {
+	if (!nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+	die->driver->set_lock(die, block, is_locked);
+	if (die->driver->is_locked(die, block) == is_locked)
+		return NOR_STATUS_DONE;
+	return is_locked ? NOR_STATUS_INVALID : NOR_STATUS_LOCKED;
+}
+
+__nor_xip nor_status_t nor_get_lock(const nor_die_t *die, const nor_block_t *block, bool *is_locked) {
+	if (!nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+	*is_locked = die->driver->is_locked(die, block);
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip static nor_program_t nor_prepare_program(
+	const nor_die_t *die,
+	uint32_t offset,
+	const uint8_t *data,
+	uint32_t size
+) {
+	uint32_t start = offset & ~(uint32_t) 1;
+	uint32_t end = offset + size;
+	nor_program_t program = {
+		.offset = start,
+		.word_count = (end - start + 1) / 2,
+		.data = data - (offset - start),
+	};
+	uint32_t last = start + (program.word_count - 1) * 2;
+	bool has_head = offset != start;
+	bool has_tail = (end & 1) != 0;
+
+	uint8_t first_low = has_head ? nor_read_word(die, start) & 0xFF : data[0];
+	uint8_t last_high = has_tail ? nor_read_word(die, last) >> 8 : data[size - 1];
+	uint8_t first_high = has_tail && start == last ? last_high : data[start + 1 - offset];
+	uint8_t last_low = has_head && start == last ? first_low : data[last - offset];
+	program.first_word = first_low | (first_high << 8);
+	program.last_word = last_low | (last_high << 8);
+	return program;
+}
+
+__nor_xip static bool nor_is_filled(const nor_operation_t *operation) {
+	return operation->program.filled_count == operation->program.word_count;
+}
+
+__nor_xip static nor_status_t nor_begin_program(nor_die_t *die, nor_operation_t *operation) {
+	nor_status_t status = die->driver->program_start(die, operation->block.is_efa, &operation->program);
+	if (status != NOR_STATUS_DONE) {
+		operation->state = NOR_OPERATION_IDLE;
+	} else {
+		operation->state = nor_is_filled(operation) ? NOR_OPERATION_RUNNING : NOR_OPERATION_FILLING;
+	}
+	return status;
+}
+
+__nor_xip static void nor_fill(const nor_die_t *die, nor_operation_t *operation) {
+	die->driver->program_fill(die, &operation->program);
+	if (nor_is_filled(operation))
+		operation->state = NOR_OPERATION_RUNNING;
+}
+
+__nor_xip static void nor_fill_all(const nor_die_t *die, nor_operation_t *operation) {
+	while (operation->state == NOR_OPERATION_FILLING)
+		nor_fill(die, operation);
+}
+
+__nor_xip static nor_status_t nor_start_program(nor_die_t *die, const nor_block_t *target, const void *data) {
+	nor_operation_t *operation = &die->operations[NOR_OPERATION_PROGRAM];
+	const nor_operation_t *erase = &die->operations[NOR_OPERATION_ERASE];
+	bool is_nested = erase->state == NOR_OPERATION_SUSPENDED && die->can_program_in_erase_suspend &&
+		!target->is_efa && !nor_is_target(die, target->offset, target->size);
+	if (operation->state != NOR_OPERATION_IDLE || (nor_is_unfinished(erase) && !is_nested))
+		return NOR_STATUS_BUSY;
+
+	nor_program_t *program = &operation->program;
+	*program = nor_prepare_program(die, target->offset, (const uint8_t *) data, target->size);
+	operation->block = *target;
+	operation->status_offset = program->offset + (program->word_count - 1) * 2;
+	operation->expected = program->last_word;
+	operation->active_us = 0;
+	operation->is_timed = false;
+	operation->is_resumed = false;
+	return nor_begin_program(die, operation);
+}
+
+__nor_xip nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
+	if (!nor_is_range_valid(die->size, offset, size) || nor_get_program_size(die, offset, size) != size)
+		return NOR_STATUS_INVALID;
+	if (offset % die->program_unit != 0 || size % die->program_unit != 0)
+		return NOR_STATUS_INVALID;
+	nor_block_t target = { .offset = offset, .size = size };
+	return nor_start_program(die, &target, data);
+}
+
+__nor_xip nor_status_t nor_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
+	nor_status_t status = nor_program_start_in_parts(die, offset, data, size);
+	if (status == NOR_STATUS_DONE)
+		nor_fill_all(die, &die->operations[NOR_OPERATION_PROGRAM]);
+	return status;
+}
+
+__nor_xip nor_status_t nor_efa_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
+	if (!nor_is_range_valid(die->efa_size, offset, size))
+		return NOR_STATUS_INVALID;
+	if (offset % NOR_EFA_PROGRAM_SIZE != 0 || size != NOR_EFA_PROGRAM_SIZE)
+		return NOR_STATUS_INVALID;
+	nor_block_t target = { .offset = offset, .size = size, .is_efa = true };
+	return nor_start_program(die, &target, data);
+}
+
+__nor_xip nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block) {
+	nor_operation_t *operation = &die->operations[NOR_OPERATION_ERASE];
+	if (operation->state != NOR_OPERATION_IDLE || !nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+
+	die->driver->erase_start(die, block);
+	operation->block = *block;
+	operation->status_offset = block->offset;
+	operation->expected = 0xFFFF;
+	operation->active_us = 0;
+	operation->is_timed = false;
+	operation->is_resumed = false;
+	operation->state = NOR_OPERATION_RUNNING;
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip static void nor_finish(nor_operation_t *operation, nor_status_t status, uint16_t device_status) {
+	operation->state = NOR_OPERATION_FINISHED;
+	operation->result = (nor_result_t) { status, device_status, operation->block.offset };
+}
+
+__nor_xip static void nor_update(nor_die_t *die, nor_operation_t *operation, uint32_t now_us) {
+	if (!nor_is_active(operation))
+		return;
+	if (operation->state == NOR_OPERATION_FILLING) {
+		nor_fill(die, operation);
+		return;
+	}
+
+	uint16_t device_status = 0;
+	nor_status_t status = die->driver->get_status(die, operation, &device_status);
+	if (!operation->is_timed) {
+		operation->is_timed = true;
+		operation->run_start_us = now_us;
+	}
+	if (status == NOR_STATUS_SUSPENDED) {
+		operation->state = NOR_OPERATION_SUSPENDED;
+		operation->active_us += now_us - operation->run_start_us;
+		return;
+	}
+	if (status != NOR_STATUS_BUSY) {
+		nor_finish(operation, status, device_status);
+		return;
+	}
+
+	uint32_t timeout_us = operation->type == NOR_OPERATION_ERASE ? die->erase_timeout_us : die->program_timeout_us;
+	if (operation->active_us + (now_us - operation->run_start_us) > timeout_us) {
+		die->driver->reset(die, operation->status_offset);
+		nor_finish(operation, NOR_STATUS_TIMEOUT, device_status);
+	}
+}
+
+__nor_xip nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us) {
+	nor_operation_t *operation = &die->operations[type];
+	nor_result_t result = { .status = NOR_STATUS_BUSY, .offset = operation->block.offset };
+
+	nor_update(die, operation, now_us);
+	switch (operation->state) {
+		case NOR_OPERATION_IDLE:
+			result.status = NOR_STATUS_INVALID;
+			break;
+		case NOR_OPERATION_FILLING:
+		case NOR_OPERATION_RUNNING:
+		case NOR_OPERATION_SUSPENDING:
+			break;
+		case NOR_OPERATION_SUSPENDED:
+			result.status = NOR_STATUS_SUSPENDED;
+			break;
+		case NOR_OPERATION_FINISHED:
+			result = operation->result;
+			operation->state = NOR_OPERATION_IDLE;
+			break;
+	}
+	return result;
+}
+
+__nor_xip nor_status_t nor_suspend_start(nor_die_t *die) {
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++) {
+		nor_operation_t *operation = &die->operations[i];
+		if (!nor_is_active(operation))
+			continue;
+		if (!nor_can_suspend(die, operation))
+			return NOR_STATUS_BUSY;
+		if (operation->state == NOR_OPERATION_FILLING) {
+			die->driver->program_abort(die, &operation->program);
+			operation->state = NOR_OPERATION_SUSPENDED;
+		} else {
+			die->driver->suspend(die, operation);
+			operation->state = NOR_OPERATION_SUSPENDING;
+		}
+		return NOR_STATUS_DONE;
+	}
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip nor_status_t nor_suspend_poll(nor_die_t *die, uint32_t now_us) {
+	for (uint32_t i = 0; i < NOR_OPERATION_COUNT; i++)
+		nor_update(die, &die->operations[i], now_us);
+	return nor_find_active(die) == NULL ? NOR_STATUS_DONE : NOR_STATUS_BUSY;
+}
+
+__nor_xip nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type, uint32_t now_us) {
+	if (nor_find_active(die) != NULL)
+		return NOR_STATUS_BUSY;
+	if (type == NOR_OPERATION_ERASE && nor_is_unfinished(&die->operations[NOR_OPERATION_PROGRAM]))
+		return NOR_STATUS_BUSY;
+	nor_operation_t *operation = &die->operations[type];
+	if (operation->state != NOR_OPERATION_SUSPENDED)
+		return NOR_STATUS_DONE;
+
+	if (type == NOR_OPERATION_PROGRAM && !nor_is_filled(operation)) {
+		nor_status_t status = nor_begin_program(die, operation);
+		if (status != NOR_STATUS_DONE)
+			nor_finish(operation, status, 0);
+		return NOR_STATUS_DONE;
+	}
+	die->driver->resume(die, operation);
+	operation->is_timed = false;
+	operation->is_resumed = true;
+	operation->resume_us = now_us;
+	operation->state = NOR_OPERATION_RUNNING;
+	return NOR_STATUS_DONE;
+}

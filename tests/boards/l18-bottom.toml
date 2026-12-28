@@ -1,0 +1,27 @@
+[board]
+vendor = "libnor"
+model = "l18-bottom"
+platform = "siemens"
+
+[soc]
+type = "pmb8876"
+
+[peripheral.FLASH0]
+type = "cfi-flash"
+pins = {
+	CE = "EBU_CS0",
+	OE = "EBU_RD",
+	WE = "EBU_WR",
+	"A[0..23]" = "EBU_A[0..23]",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+props = { vid = 0x0089, pid = 0x8810 }
+
+[peripheral.SDRAM]
+type = "sdram"
+pins = {
+	CE = "EBU_CS1",
+	WE = "EBU_WR",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+props = { size = 0x2000000 }

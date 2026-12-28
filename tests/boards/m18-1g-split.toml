@@ -1,0 +1,32 @@
+[board]
+vendor = "libnor"
+model = "m18-1g-split"
+platform = "siemens"
+
+[soc]
+type = "pmb8876"
+
+[peripheral.CE_GATE]
+type = "and-gate"
+pins = { A = "EBU_CS0", B = "EBU_CS2" }
+
+[peripheral.FLASH0]
+type = "cfi-flash"
+pins = {
+	CE = "CE_GATE:Y",
+	OE = "EBU_RD",
+	WE = "EBU_WR",
+	"A[0..24]" = "EBU_A[0..24]",
+	A25 = "EBU_CS0",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+props = { vid = 0x0089, pid = 0x88B0 }
+
+[peripheral.SDRAM]
+type = "sdram"
+pins = {
+	CE = "EBU_CS1",
+	WE = "EBU_WR",
+	"DQ[0..15]" = "EBU_AD[0..15]",
+}
+props = { size = 0x2000000 }
