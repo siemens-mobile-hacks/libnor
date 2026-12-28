@@ -48,7 +48,7 @@ bool nor_impl_wait_irq(uint32_t us);
 nor_status_t nor_sync_read_start(nor_die_t *die, uint32_t offset, uint32_t size);
 void nor_sync_read_stop(nor_die_t *die);
 
-/* Copies the whole range between one start and one stop. */
+/* Copies the range in parts of 1 KB. Between the parts other threads can use the die. */
 nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block);
 

@@ -144,10 +144,7 @@ struct nor_operation_t {
 	uint16_t expected;
 	uint32_t typical_us;
 	bool is_timed;
-	bool is_resumed;
 	bool is_blank_check;
-	uint32_t resume_us;
-	uint32_t short_run_count;
 	uint32_t run_start_us;
 	uint32_t active_us;
 	nor_result_t result;
@@ -189,7 +186,6 @@ struct nor_die_t {
 	uint32_t program_timeout_us;
 	uint32_t erase_typical_us;
 	uint32_t erase_timeout_us;
-	uint32_t min_resume_us;
 
 	nor_operation_t operations[NOR_OPERATION_COUNT];
 	nor_operation_t *suspended_by_read;
@@ -210,14 +206,8 @@ uint32_t nor_dump_cfi(const nor_die_t *die, uint16_t words[NOR_CFI_DUMP_WORDS]);
 
 bool nor_get_block(const nor_die_t *die, uint32_t offset, nor_block_t *block);
 uint32_t nor_get_program_size(const nor_die_t *die, uint32_t offset, uint32_t size);
-nor_access_t nor_get_access(
-	const nor_die_t *die,
-	nor_operation_type_t type,
-	uint32_t offset,
-	uint32_t size,
-	uint32_t now_us
-);
-nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t now_us);
+nor_access_t nor_get_access(const nor_die_t *die, nor_operation_type_t type, uint32_t offset, uint32_t size);
+nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size);
 
 /*
  * NOR_STATUS_UNSUPPORTED means that libnor does not know the lock commands of the die. An unlock then does nothing and
@@ -272,15 +262,14 @@ nor_status_t nor_otp_get_lock(const nor_die_t *die, uint32_t offset, bool *is_lo
 nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
 
 /*
- * nor_suspend_start() suspends at once, unless the operation has just finished. nor_get_access() and
- * nor_get_read_access() ask for a suspend at once too, but after several runs shorter than min_resume_us they let the
- * operation run that long, so that constant reads do not stop an erase.
+ * nor_suspend_start() suspends at once, unless the operation has just finished. libnor sets no minimum time between a
+ * resume and the next suspend: an erase that is suspended all the time may never finish.
  * NOR_STATUS_DONE from nor_suspend_poll() means that nothing runs: the operation is suspended or has finished.
  * nor_resume() does nothing for a finished operation. An erase waits until the program inside it is done.
  */
 nor_status_t nor_suspend_start(nor_die_t *die, uint32_t now_us);
 nor_status_t nor_suspend_poll(nor_die_t *die, uint32_t now_us);
-nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
+nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type);
 
 #ifdef __cplusplus
 }

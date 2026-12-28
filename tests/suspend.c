@@ -9,7 +9,7 @@
 #define RACE_STEPS			32
 #define SAMPLE_SIZE			1024
 #define LIVELOCK_LIMIT_MS	60000
-#define QUICK_SUSPENDS		8
+#define QUICK_SUSPENDS		12
 
 static uint8_t data[SAMPLE_SIZE];
 static uint8_t other_sample[SAMPLE_SIZE];
@@ -45,7 +45,7 @@ static bool is_equal(const nor_die_t *die, uint32_t offset, const uint8_t *expec
 static void test_program_in_erase(nor_die_t *die) {
 	test_eq_u32("program to another block starts", NOR_STATUS_DONE,
 		nor_program_start(die, scratch.offset, data, die->buffer_size));
-	test_eq_u32("resume waits for the program", NOR_STATUS_BUSY, nor_resume(die, NOR_OPERATION_ERASE, now()));
+	test_eq_u32("resume waits for the program", NOR_STATUS_BUSY, nor_resume(die, NOR_OPERATION_ERASE));
 	test_eq_u32("program completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
 	test_check("programmed data", is_equal(die, scratch.offset, data));
 }
@@ -59,17 +59,17 @@ static void test_erase(nor_die_t *die) {
 	test_category("Read and program during an erase");
 	test_eq_u32("erase starts", NOR_STATUS_DONE, nor_erase_start(die, &target));
 	test_eq_u32("same partition needs a suspend", NOR_ACCESS_NEEDS_SUSPEND,
-		nor_get_read_access(die, spare.offset, size, now()));
-	test_eq_u32("erased block has to wait", NOR_ACCESS_WAIT, nor_get_read_access(die, target.offset, size, now()));
+		nor_get_read_access(die, spare.offset, size));
+	test_eq_u32("erased block has to wait", NOR_ACCESS_WAIT, nor_get_read_access(die, target.offset, size));
 	if (has_partitions) {
-		test_eq_u32("other partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, other, size, now()));
+		test_eq_u32("other partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, other, size));
 		test_check("other partition reads array data", is_equal(die, other, other_sample));
 		test_eq_u32("erase still runs", NOR_STATUS_BUSY, nor_poll(die, NOR_OPERATION_ERASE, now()).status);
 	}
 
 	test_check("erase suspends", suspend(die));
 	test_eq_u32("erase is suspended", NOR_STATUS_SUSPENDED, nor_poll(die, NOR_OPERATION_ERASE, now()).status);
-	test_eq_u32("same partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, spare.offset, size, now()));
+	test_eq_u32("same partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, spare.offset, size));
 	test_check("same partition reads array data", is_equal(die, spare.offset, data));
 	test_eq_u32("second erase has to wait", NOR_STATUS_BUSY, nor_erase_start(die, &scratch));
 	test_eq_u32("program to the erased block has to wait", NOR_STATUS_BUSY,
@@ -80,13 +80,13 @@ static void test_erase(nor_die_t *die) {
 		test_eq_u32("program to another block has to wait", NOR_STATUS_BUSY,
 			nor_program_start(die, scratch.offset, data, size));
 	}
-	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, now()));
+	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE));
 	uint32_t quick_suspends = 0;
-	while (nor_get_read_access(die, spare.offset, size, now()) == NOR_ACCESS_NEEDS_SUSPEND && suspend(die)) {
-		nor_resume(die, NOR_OPERATION_ERASE, now());
-		quick_suspends++;
+	for (uint32_t i = 0; i < QUICK_SUSPENDS; i++) {
+		quick_suspends += nor_get_read_access(die, spare.offset, size) == NOR_ACCESS_NEEDS_SUSPEND && suspend(die);
+		nor_resume(die, NOR_OPERATION_ERASE);
 	}
-	test_eq_u32("the erase gets time to run after quick suspends", QUICK_SUSPENDS, quick_suspends);
+	test_eq_u32("a read never waits after a resume", QUICK_SUSPENDS, quick_suspends);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
 	test_check("other blocks are kept", is_equal(die, spare.offset, data) &&
@@ -106,7 +106,7 @@ static void test_append(nor_die_t *die) {
 		test_eq_u32("append starts", NOR_STATUS_DONE, nor_program_start(die, offset + i * 2, data + i * 2, 2));
 		test_eq_u32("append completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_PROGRAM).status);
 	}
-	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, now()));
+	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE));
 	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
 	test_eq_memory("appended words", data, flash_get_pointer(die, offset), 4);
 }
@@ -120,11 +120,11 @@ static void test_livelock(nor_die_t *die) {
 	nor_result_t result;
 	do {
 		test_watchdog_serve();
-		nor_access_t access = nor_get_read_access(die, spare.offset, die->buffer_size, now());
+		nor_access_t access = nor_get_read_access(die, spare.offset, die->buffer_size);
 		if (access == NOR_ACCESS_NEEDS_SUSPEND && suspend(die)) {
 			suspends++;
 			is_readable &= is_equal(die, spare.offset, data);
-			nor_resume(die, NOR_OPERATION_ERASE, now());
+			nor_resume(die, NOR_OPERATION_ERASE);
 		}
 		result = nor_poll(die, NOR_OPERATION_ERASE, now());
 	} while (result.status == NOR_STATUS_BUSY && stopwatch_elapsed_ms(start) < LIVELOCK_LIMIT_MS);
@@ -154,7 +154,7 @@ static void test_race(nor_die_t *die) {
 		suspend(die);
 		suspended += die->operations[NOR_OPERATION_PROGRAM].state == NOR_OPERATION_SUSPENDED;
 		is_readable &= is_equal(die, spare.offset, data);
-		nor_resume(die, NOR_OPERATION_PROGRAM, now());
+		nor_resume(die, NOR_OPERATION_PROGRAM);
 		is_done &= wait(die, NOR_OPERATION_PROGRAM).status == NOR_STATUS_DONE;
 		is_written &= is_equal(die, offset, data);
 	}

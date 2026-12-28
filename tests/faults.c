@@ -83,7 +83,7 @@ static void test_nested_program(void) {
 		;
 	count_program();
 	test_eq_u32("program fails", NOR_STATUS_PROGRAM_FAILED, program(other.offset + other.size / 2));
-	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()));
+	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE));
 	nor_status_t status;
 	while ((status = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status) == NOR_STATUS_BUSY)
 		test_watchdog_serve();

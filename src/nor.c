@@ -10,8 +10,6 @@
 #define NOR_MAX_PROGRAM_EXPONENT	28
 #define NOR_MAX_ERASE_EXPONENT		20
 #define NOR_US_PER_MS				1000
-#define NOR_MIN_RESUME_US			500
-#define NOR_MAX_SHORT_RUNS			8
 #define NOR_BLANK_CHECK_TYPICAL_US	3200
 #define NOR_RESET_AMD				0xF0
 #define NOR_RESET_INTEL				0xFF
@@ -92,7 +90,6 @@ __nor_xip static bool nor_read_times(nor_die_t *die) {
 	die->program_timeout_us = (((uint32_t) 1 << program_max) + NOR_US_PER_MS) * NOR_TIMEOUT_MARGIN;
 	die->erase_typical_us = ((uint32_t) 1 << erase_typical) * NOR_US_PER_MS;
 	die->erase_timeout_us = ((uint32_t) 1 << erase_max) * NOR_US_PER_MS * NOR_TIMEOUT_MARGIN;
-	die->min_resume_us = NOR_MIN_RESUME_US;
 	return true;
 }
 
@@ -233,23 +230,7 @@ __nor_xip static bool nor_can_suspend(const nor_die_t *die, const nor_operation_
 	return die->can_suspend_program && (!is_nested || die->can_suspend_nested_program);
 }
 
-__nor_xip static bool nor_is_short_run(const nor_die_t *die, const nor_operation_t *operation, uint32_t now_us) {
-	return operation->is_resumed && now_us - operation->resume_us < die->min_resume_us;
-}
-
-__nor_xip static nor_access_t nor_get_suspend_access(
-	const nor_die_t *die,
-	const nor_operation_t *operation,
-	uint32_t now_us
-) {
-	if (!nor_can_suspend(die, operation))
-		return NOR_ACCESS_WAIT;
-	if (nor_is_short_run(die, operation, now_us) && operation->short_run_count >= NOR_MAX_SHORT_RUNS)
-		return NOR_ACCESS_WAIT;
-	return NOR_ACCESS_NEEDS_SUSPEND;
-}
-
-__nor_xip nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t now_us) {
+__nor_xip nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size) {
 	if (nor_is_target(die, offset, size))
 		return NOR_ACCESS_WAIT;
 	const nor_operation_t *active = nor_find_active(die);
@@ -259,16 +240,10 @@ __nor_xip nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset
 	uint32_t partition = active->block.offset - active->block.offset % die->partition_size;
 	if (!nor_is_overlapping(offset, size, partition, die->partition_size))
 		return NOR_ACCESS_READY;
-	return nor_get_suspend_access(die, active, now_us);
+	return nor_can_suspend(die, active) ? NOR_ACCESS_NEEDS_SUSPEND : NOR_ACCESS_WAIT;
 }
 
-__nor_xip nor_access_t nor_get_access(
-	const nor_die_t *die,
-	nor_operation_type_t type,
-	uint32_t offset,
-	uint32_t size,
-	uint32_t now_us
-) {
+__nor_xip nor_access_t nor_get_access(const nor_die_t *die, nor_operation_type_t type, uint32_t offset, uint32_t size) {
 	if (die->operations[type].state != NOR_OPERATION_IDLE)
 		return NOR_ACCESS_WAIT;
 	if (nor_is_idle(die))
@@ -279,7 +254,7 @@ __nor_xip nor_access_t nor_get_access(
 		return NOR_ACCESS_WAIT;
 	if (erase->state == NOR_OPERATION_SUSPENDED)
 		return NOR_ACCESS_READY;
-	return nor_get_suspend_access(die, erase, now_us);
+	return nor_can_suspend(die, erase) ? NOR_ACCESS_NEEDS_SUSPEND : NOR_ACCESS_WAIT;
 }
 
 __nor_xip static nor_status_t nor_read_space(
@@ -409,7 +384,6 @@ __nor_xip static nor_status_t nor_start_program(
 	operation->typical_us = words_typical_us < die->program_typical_us ? words_typical_us : die->program_typical_us;
 	operation->active_us = 0;
 	operation->is_timed = false;
-	operation->is_resumed = false;
 	return nor_begin_program(die, operation);
 }
 
@@ -538,7 +512,6 @@ __nor_xip static void nor_begin_erase(nor_die_t *die, const nor_block_t *block) 
 	operation->typical_us = die->erase_typical_us;
 	operation->active_us = 0;
 	operation->is_timed = false;
-	operation->is_resumed = false;
 	operation->is_blank_check = false;
 	operation->state = NOR_OPERATION_RUNNING;
 }
@@ -644,7 +617,6 @@ __nor_xip nor_status_t nor_suspend_start(nor_die_t *die, uint32_t now_us) {
 			die->driver->program_abort(die, &operation->program);
 			operation->state = NOR_OPERATION_SUSPENDED;
 		} else {
-			operation->short_run_count = nor_is_short_run(die, operation, now_us) ? operation->short_run_count + 1 : 0;
 			die->driver->suspend(die, operation);
 			operation->state = NOR_OPERATION_SUSPENDING;
 		}
@@ -659,7 +631,7 @@ __nor_xip nor_status_t nor_suspend_poll(nor_die_t *die, uint32_t now_us) {
 	return nor_find_active(die) == NULL ? NOR_STATUS_DONE : NOR_STATUS_BUSY;
 }
 
-__nor_xip nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type, uint32_t now_us) {
+__nor_xip nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type) {
 	if (nor_find_active(die) != NULL)
 		return NOR_STATUS_BUSY;
 	if (type == NOR_OPERATION_ERASE && nor_is_unfinished(&die->operations[NOR_OPERATION_PROGRAM]))
@@ -676,8 +648,6 @@ __nor_xip nor_status_t nor_resume(nor_die_t *die, nor_operation_type_t type, uin
 	}
 	die->driver->resume(die, operation);
 	operation->is_timed = false;
-	operation->is_resumed = true;
-	operation->resume_us = now_us;
 	operation->state = NOR_OPERATION_RUNNING;
 	return NOR_STATUS_DONE;
 }

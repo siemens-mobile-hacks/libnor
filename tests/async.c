@@ -34,7 +34,7 @@ static uint32_t ticks;
 static void finish_request(void) {
 	step = ASYNC_IDLE;
 	requests++;
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	nor_resume(die, NOR_OPERATION_ERASE);
 }
 
 static void start_program(void) {

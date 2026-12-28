@@ -108,7 +108,7 @@ __nor_xip __attribute__((noinline)) static bool start_suspended_erase(nor_die_t 
 
 __nor_xip __attribute__((noinline)) static nor_status_t finish_erase(nor_die_t *die) {
 	nor_status_t status;
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	nor_resume(die, NOR_OPERATION_ERASE);
 	do {
 		status = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status;
 	} while (status == NOR_STATUS_BUSY);

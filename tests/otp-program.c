@@ -92,16 +92,16 @@ static void test_access(nor_die_t *die, uint32_t offset, nor_status_t expected_s
 	while (nor_suspend_poll(die, nor_impl_get_time_us()) == NOR_STATUS_BUSY)
 		continue;
 	test_eq_u32("OTP waits for a suspended erase", NOR_STATUS_BUSY, nor_otp_program_start(die, offset, WORDS, 2));
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	nor_resume(die, NOR_OPERATION_ERASE);
 	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
 		test_watchdog_serve();
 
 	test_eq_u32("start", NOR_STATUS_DONE, nor_otp_program_start(die, offset, WORDS, 2));
 	uint32_t partition = die->otp_offset - die->otp_offset % die->partition_size;
-	test_eq_u32("its partition waits", NOR_ACCESS_WAIT, nor_get_read_access(die, partition, 2, 0));
+	test_eq_u32("its partition waits", NOR_ACCESS_WAIT, nor_get_read_access(die, partition, 2));
 	if (die->partition_size != die->size) {
 		uint32_t other = (partition + die->partition_size) % die->size;
-		test_eq_u32("other partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, other, 2, 0));
+		test_eq_u32("other partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, other, 2));
 	}
 	test_eq_u32("suspend is refused", NOR_STATUS_BUSY, nor_suspend_start(die, nor_impl_get_time_us()));
 	nor_result_t result;

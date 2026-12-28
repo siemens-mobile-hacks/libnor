@@ -40,7 +40,7 @@ static void test_suspended_time(nor_die_t *die, const nor_block_t *block) {
 	test_eq_u32("erase is suspended", NOR_STATUS_SUSPENDED,
 		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status);
 	stopwatch_usleep_wd(3 * die->erase_typical_us);
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	nor_resume(die, NOR_OPERATION_ERASE);
 	test_eq_u32("suspended time does not count", NOR_STATUS_DONE, wait_erase(die).status);
 }
 

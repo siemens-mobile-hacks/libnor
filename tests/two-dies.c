@@ -60,7 +60,7 @@ int main(void) {
 	nor_die_t *second = &flash_dies[1];
 	nor_erase_start(&flash_dies[0], &blocks[0]);
 	test_eq_u32("second die is ready", NOR_ACCESS_READY,
-		nor_get_read_access(second, blocks[1].offset, second->buffer_size, nor_impl_get_time_us()));
+		nor_get_read_access(second, blocks[1].offset, second->buffer_size));
 	test_eq_memory("second die reads array data", data, flash_get_pointer(second, blocks[1].offset), second->buffer_size);
 	nor_die_t *first = &flash_dies[0];
 	test_check("first die still erases", is_erase_running(0));

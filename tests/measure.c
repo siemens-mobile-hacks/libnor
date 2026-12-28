@@ -54,7 +54,6 @@ static void measure_resume_interval(nor_die_t *die, uint32_t interval_us) {
 	uint32_t worst_suspend_us = 0;
 	bool is_readable = true;
 	prepare_target(die);
-	die->min_resume_us = 0;
 	stopwatch_t start = stopwatch_get();
 	nor_erase_start(die, &target);
 	nor_result_t result = nor_poll(die, NOR_OPERATION_ERASE, now());
@@ -66,7 +65,7 @@ static void measure_resume_interval(nor_die_t *die, uint32_t interval_us) {
 		suspends++;
 		finished_in_suspend += die->operations[NOR_OPERATION_ERASE].state == NOR_OPERATION_FINISHED;
 		is_readable &= memcmp(flash_get_pointer(die, spare.offset), data, die->buffer_size) == 0;
-		nor_resume(die, NOR_OPERATION_ERASE, now());
+		nor_resume(die, NOR_OPERATION_ERASE);
 		result = nor_poll(die, NOR_OPERATION_ERASE, now());
 	}
 	printf("# interval %lu us: %s in %lu ms, %lu suspends, worst suspend %lu us\n", interval_us,
@@ -86,7 +85,6 @@ int main(void) {
 	flash_fill(data, sizeof(data), 0x35);
 	for (uint32_t i = 0; i < count; i++) {
 		nor_die_t *die = &flash_dies[i];
-		uint32_t min_resume_us = die->min_resume_us;
 		printf("# die %lu: %04X:%04X\n", i, die->vid, die->pid[0]);
 		if (!test_check("two blank blocks found", flash_find_blank_blocks(die, 2, &target)))
 			continue;
@@ -102,7 +100,6 @@ int main(void) {
 		finished_in_suspend = 0;
 		for (uint32_t j = 0; j < ARRAY_SIZE(RESUME_INTERVALS_US); j++)
 			measure_resume_interval(die, RESUME_INTERVALS_US[j]);
-		die->min_resume_us = min_resume_us;
 		printf("# %lu erases finished while a suspend was requested\n", finished_in_suspend);
 		if (die->command_set != NOR_COMMAND_SET_AMD)
 			test_check("a suspend met the end of an erase", finished_in_suspend != 0);

@@ -61,11 +61,11 @@ static void check_spare(void) {
 }
 
 static void suspend_program(void) {
-	if (nor_get_read_access(die, spare.offset, die->buffer_size, now()) != NOR_ACCESS_NEEDS_SUSPEND || !suspend())
+	if (nor_get_read_access(die, spare.offset, die->buffer_size) != NOR_ACCESS_NEEDS_SUSPEND || !suspend())
 		return;
 	check_spare();
 	stopwatch_usleep(get_random(die->program_typical_us));
-	nor_resume(die, NOR_OPERATION_PROGRAM, now());
+	nor_resume(die, NOR_OPERATION_PROGRAM);
 }
 
 static void program_next(void) {
@@ -82,14 +82,14 @@ static void program_next(void) {
 
 static void interrupt_erase(void) {
 	stopwatch_usleep_wd(get_random(MAX_ERASE_PAUSE_US));
-	nor_access_t access = nor_get_read_access(die, spare.offset, die->buffer_size, now());
+	nor_access_t access = nor_get_read_access(die, spare.offset, die->buffer_size);
 	if (access != NOR_ACCESS_NEEDS_SUSPEND || !suspend())
 		return;
 	check_spare();
 	bool is_suspended = die->operations[NOR_OPERATION_ERASE].state == NOR_OPERATION_SUSPENDED;
 	if (is_suspended && die->can_program_in_erase_suspend && programs < PROGRAMS && get_random(4) == 0)
 		program_next();
-	check(nor_resume(die, NOR_OPERATION_ERASE, now()) == NOR_STATUS_DONE);
+	check(nor_resume(die, NOR_OPERATION_ERASE) == NOR_STATUS_DONE);
 }
 
 static nor_status_t erase_with_requests(void) {

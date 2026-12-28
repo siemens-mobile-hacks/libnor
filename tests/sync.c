@@ -22,6 +22,7 @@ static uint32_t programs;
 static uint32_t busy_calls;
 static uint32_t records_us;
 static uint32_t large_us;
+static uint32_t read_sleeps;
 static uint32_t direct_reads;
 static bool is_correct = true;
 
@@ -68,7 +69,7 @@ static void test_read_keeps_erase_suspended(void) {
 		nor_sync_program(die, scratch.offset + programs * size, data, size).status);
 	port_set_sleep_hook(NULL);
 	test_eq_u32("the erase of another caller stays suspended", NOR_OPERATION_SUSPENDED, erase->state);
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	nor_resume(die, NOR_OPERATION_ERASE);
 	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
 		test_watchdog_serve();
 }
@@ -77,6 +78,7 @@ static void read_records(__attribute__((unused)) uint32_t _sleep_us) {
 	static uint8_t record[RECORD_SIZE];
 	if (die->operations[NOR_OPERATION_ERASE].state != NOR_OPERATION_RUNNING || records_us != 0)
 		return;
+	uint32_t sleeps = port_sleeps;
 	stopwatch_t start = stopwatch_get();
 	for (uint32_t i = 0; i < RECORD_COUNT; i++) {
 		is_correct &= nor_sync_read(die, spare.offset, record, RECORD_SIZE) == NOR_STATUS_DONE;
@@ -86,6 +88,7 @@ static void read_records(__attribute__((unused)) uint32_t _sleep_us) {
 	start = stopwatch_get();
 	is_correct &= nor_sync_read(die, spare.offset, large, sizeof(large)) == NOR_STATUS_DONE;
 	large_us = stopwatch_elapsed_us(start);
+	read_sleeps = port_sleeps - sleeps;
 	is_correct &= memcmp(large, data, RECORD_SIZE) == 0;
 }
 
@@ -136,7 +139,7 @@ static void test_read_speed(void) {
 	printf("# %u records in %lu us, %u bytes in %lu us\n", RECORD_COUNT, records_us, sizeof(large), large_us);
 	test_check("reads ran during the erase", records_us != 0 && large_us != 0);
 	test_check("records are correct", is_correct);
-	test_check("records do not wait for the erase", records_us < (RECORD_COUNT - 1) * die->min_resume_us);
+	test_eq_u32("reads never wait for the erase", 0, read_sleeps);
 }
 
 int main(void) {

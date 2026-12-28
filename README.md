@@ -65,7 +65,7 @@ If a different partition is busy, the program or erase does not stop.
 Read all related data between one start and one stop. Do not call other libnor functions for this die between them.
 Keep this time short, because other threads cannot use the die.
 
-`nor_sync_read()` does these steps and copies the data.
+`nor_sync_read()` does these steps for each 1 KB and copies the data.
 
 ## Divide the flash into partitions
 
