@@ -68,8 +68,11 @@ static void test_other_partition(uint32_t offset) {
 
 	test_category("Partition without code");
 	timer_start(PERIOD_US, on_tick);
+	port_masked_locks = 0;
 	nor_status_t unlock_status = nor_sync_set_lock(die, target.offset, target.size, false);
 	nor_status_t nested_unlock_status = nor_sync_set_lock(die, nested.offset, nested.size, false);
+	bool is_locked = true;
+	nor_status_t get_lock_status = nor_sync_get_lock(die, &target, &is_locked);
 	port_sleeps = 0;
 	port_set_sleep_hook(program_nested);
 	nor_status_t erase_status = nor_sync_erase(die, &target).status;
@@ -77,7 +80,10 @@ static void test_other_partition(uint32_t offset) {
 	timer_stop();
 	test_eq_u32("unlock", NOR_STATUS_DONE, unlock_status);
 	test_eq_u32("unlock the programmed block", NOR_STATUS_DONE, nested_unlock_status);
+	nor_status_t expected_status = die->can_lock ? NOR_STATUS_DONE : NOR_STATUS_UNSUPPORTED;
+	test_eq_u32("lock is read", expected_status, get_lock_status);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, erase_status);
+	test_eq_u32("interrupts were never masked", 0, port_masked_locks);
 	test_check("the caller slept", port_sleeps > 1);
 	test_check("programs ran during the erase", programs > 1);
 	test_check("programs are written",
@@ -125,8 +131,8 @@ int main(void) {
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
 	report("program and erase", 50, MAX_LATENESS_US);
 	test_check("interrupts ran during the erase", erase_irqs >= 50);
-	if (target.offset >= die->partition_size)
-		test_other_partition(target.offset - die->partition_size);
+	if (die->partition_size != die->size)
+		test_other_partition((target.offset + die->size - die->partition_size) % die->size);
 	test_check("no sleep under the lock", !port_has_lock_error && !port_is_locked);
 	test_eq_u32("clean the code block", NOR_STATUS_DONE, nor_sync_erase(die, &code).status);
 	return test_finish();

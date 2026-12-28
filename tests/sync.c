@@ -6,9 +6,13 @@
 #include "port.h"
 #include "test.h"
 
-#define SAMPLE_SIZE 1024
+#define SAMPLE_SIZE		1024
+#define RECORD_SIZE		32
+#define RECORD_COUNT	4
+#define LARGE_SIZE		8192
 
 static uint8_t data[SAMPLE_SIZE];
+static uint8_t large[LARGE_SIZE];
 static nor_die_t *die;
 static nor_block_t target;
 static nor_block_t spare;
@@ -16,6 +20,9 @@ static nor_block_t scratch;
 static uint32_t reads;
 static uint32_t programs;
 static uint32_t busy_calls;
+static uint32_t records_us;
+static uint32_t large_us;
+static uint32_t direct_reads;
 static bool is_correct = true;
 
 static void read_spare(__attribute__((unused)) uint32_t _sleep_us) {
@@ -64,6 +71,72 @@ static void test_read_keeps_erase_suspended(void) {
 	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
 	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
 		test_watchdog_serve();
+}
+
+static void read_records(__attribute__((unused)) uint32_t _sleep_us) {
+	static uint8_t record[RECORD_SIZE];
+	if (die->operations[NOR_OPERATION_ERASE].state != NOR_OPERATION_RUNNING || records_us != 0)
+		return;
+	stopwatch_t start = stopwatch_get();
+	for (uint32_t i = 0; i < RECORD_COUNT; i++) {
+		is_correct &= nor_sync_read(die, spare.offset, record, RECORD_SIZE) == NOR_STATUS_DONE;
+		is_correct &= memcmp(record, data, RECORD_SIZE) == 0;
+	}
+	records_us = stopwatch_elapsed_us(start);
+	start = stopwatch_get();
+	is_correct &= nor_sync_read(die, spare.offset, large, sizeof(large)) == NOR_STATUS_DONE;
+	large_us = stopwatch_elapsed_us(start);
+	is_correct &= memcmp(large, data, RECORD_SIZE) == 0;
+}
+
+static void read_directly(__attribute__((unused)) uint32_t _sleep_us) {
+	const nor_operation_t *erase = &die->operations[NOR_OPERATION_ERASE];
+	if (erase->state != NOR_OPERATION_RUNNING)
+		return;
+	uint32_t other = (target.offset + die->partition_size) % die->size;
+	if (other != target.offset) {
+		is_correct &= nor_sync_read_start(die, other, RECORD_SIZE) == NOR_STATUS_DONE;
+		is_correct &= erase->state == NOR_OPERATION_RUNNING;
+		nor_sync_read_stop(die);
+	}
+	is_correct &= nor_sync_read_start(die, spare.offset, spare.size) == NOR_STATUS_DONE;
+	is_correct &= erase->state != NOR_OPERATION_RUNNING;
+	is_correct &= memcmp(flash_get_pointer(die, spare.offset), data, die->buffer_size) == 0;
+	is_correct &= flash_is_blank(die, spare.offset + spare.size / 2, RECORD_SIZE);
+	nor_sync_read_stop(die);
+	is_correct &= erase->state != NOR_OPERATION_SUSPENDED;
+	direct_reads++;
+}
+
+static void test_direct_read(void) {
+	test_category("Direct reads during an erase");
+	if (!die->can_suspend_erase) {
+		test_skip("direct reads", "the chip cannot suspend the erase");
+		return;
+	}
+	is_correct = true;
+	port_set_sleep_hook(read_directly);
+	test_eq_u32("erase completes", NOR_STATUS_DONE, nor_sync_erase(die, &target).status);
+	port_set_sleep_hook(NULL);
+	test_check("direct reads ran", direct_reads > 1);
+	test_check("only reads of the same partition suspend the erase", is_correct);
+	test_eq_u32("a range behind the end is refused", NOR_STATUS_INVALID, nor_sync_read_start(die, die->size, 1));
+}
+
+static void test_read_speed(void) {
+	test_category("Speed of reads during an erase");
+	if (!die->can_suspend_erase) {
+		test_skip("reads during an erase", "the chip cannot suspend it");
+		return;
+	}
+	is_correct = true;
+	port_set_sleep_hook(read_records);
+	test_eq_u32("erase completes", NOR_STATUS_DONE, nor_sync_erase(die, &target).status);
+	port_set_sleep_hook(NULL);
+	printf("# %u records in %lu us, %u bytes in %lu us\n", RECORD_COUNT, records_us, sizeof(large), large_us);
+	test_check("reads ran during the erase", records_us != 0 && large_us != 0);
+	test_check("records are correct", is_correct);
+	test_check("records do not wait for the erase", records_us < (RECORD_COUNT - 1) * die->min_resume_us);
 }
 
 int main(void) {
@@ -117,6 +190,8 @@ int main(void) {
 		is_written &= memcmp(flash_get_pointer(die, scratch.offset + i * size), data, size) == 0;
 	test_check("programs of the second user are written", is_written);
 	test_read_keeps_erase_suspended();
+	test_read_speed();
+	test_direct_read();
 	test_check("no sleep under the lock", !port_has_lock_error && !port_is_locked);
 
 	test_eq_u32("clean the read block", NOR_STATUS_DONE, nor_sync_erase(die, &spare).status);

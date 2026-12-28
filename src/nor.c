@@ -11,6 +11,7 @@
 #define NOR_MAX_ERASE_EXPONENT		20
 #define NOR_US_PER_MS				1000
 #define NOR_MIN_RESUME_US			500
+#define NOR_MAX_SHORT_RUNS			8
 #define NOR_BLANK_CHECK_TYPICAL_US	3200
 #define NOR_RESET_AMD				0xF0
 #define NOR_RESET_INTEL				0xFF
@@ -232,6 +233,10 @@ __nor_xip static bool nor_can_suspend(const nor_die_t *die, const nor_operation_
 	return die->can_suspend_program && (!is_nested || die->can_suspend_nested_program);
 }
 
+__nor_xip static bool nor_is_short_run(const nor_die_t *die, const nor_operation_t *operation, uint32_t now_us) {
+	return operation->is_resumed && now_us - operation->resume_us < die->min_resume_us;
+}
+
 __nor_xip static nor_access_t nor_get_suspend_access(
 	const nor_die_t *die,
 	const nor_operation_t *operation,
@@ -239,7 +244,7 @@ __nor_xip static nor_access_t nor_get_suspend_access(
 ) {
 	if (!nor_can_suspend(die, operation))
 		return NOR_ACCESS_WAIT;
-	if (operation->is_resumed && now_us - operation->resume_us < die->min_resume_us)
+	if (nor_is_short_run(die, operation, now_us) && operation->short_run_count >= NOR_MAX_SHORT_RUNS)
 		return NOR_ACCESS_WAIT;
 	return NOR_ACCESS_NEEDS_SUSPEND;
 }
@@ -639,6 +644,7 @@ __nor_xip nor_status_t nor_suspend_start(nor_die_t *die, uint32_t now_us) {
 			die->driver->program_abort(die, &operation->program);
 			operation->state = NOR_OPERATION_SUSPENDED;
 		} else {
+			operation->short_run_count = nor_is_short_run(die, operation, now_us) ? operation->short_run_count + 1 : 0;
 			die->driver->suspend(die, operation);
 			operation->state = NOR_OPERATION_SUSPENDING;
 		}

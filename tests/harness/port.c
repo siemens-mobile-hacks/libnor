@@ -10,6 +10,7 @@ bool port_is_locked;
 bool port_has_lock_error;
 uint32_t port_sleeps;
 uint32_t port_masked_sleeps;
+uint32_t port_masked_locks;
 static bool port_can_sleep_masked;
 static bool port_irq_was_disabled;
 static port_hook_t port_sleep_hook;
@@ -38,8 +39,10 @@ __nor_xip bool nor_impl_is_code(__attribute__((unused)) const nor_die_t *_die, u
 __nor_xip void nor_impl_lock(__attribute__((unused)) nor_die_t *_die, bool mask_irq) {
 	port_has_lock_error |= port_is_locked;
 	port_is_locked = true;
-	if (mask_irq)
+	if (mask_irq) {
 		port_irq_was_disabled = cpu_enable_irq(false);
+		port_masked_locks++;
+	}
 }
 
 __nor_xip void nor_impl_unlock(__attribute__((unused)) nor_die_t *_die, bool mask_irq) {

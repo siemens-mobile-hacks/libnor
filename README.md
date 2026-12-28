@@ -44,8 +44,38 @@ Program and erase functions do not change the locks. They return `NOR_STATUS_LOC
 
 For data that changes rarely, unlock the block before a write and lock it again after the write.
 
-Use `nor_sync_read()` if another thread can write to the flash at the same time.
+## Read while another thread writes
+
 A direct memory read from a busy partition returns the status of the flash, not the data.
+Put `nor_sync_read_start()` and `nor_sync_read_stop()` around the direct read:
+
+```c
+bool settings_load(settings_t *settings) {
+	if (nor_sync_read_start(&die, SETTINGS_OFFSET, sizeof(*settings)) != NOR_STATUS_DONE)
+		return false;
+	*settings = *(const settings_t *) (FLASH_BASE + SETTINGS_OFFSET);
+	nor_sync_read_stop(&die);
+	return true;
+}
+```
+
+If the same partition is busy, `nor_sync_read_start()` suspends the program or erase. `nor_sync_read_stop()` continues it.
+If a different partition is busy, the program or erase does not stop.
+
+Read all related data between one start and one stop. Do not call other libnor functions for this die between them.
+Keep this time short, because other threads cannot use the die.
+
+`nor_sync_read()` does these steps and copies the data.
+
+## Divide the flash into partitions
+
+While one partition is busy, the CPU can read data and run code from the others. `die.partition_size` contains the size, for example 2 MB on L18 or 8 MB on 512-Mbit M18.
+
+- Start the file system at a partition boundary and keep code out of its partitions. Then libnor does not mask interrupts during a write to the file system.
+- Put settings that you read frequently in a different partition from the file system. Then a read does not suspend the erase.
+- Make `nor_impl_is_code()` compare the range with the location of the code. If it always returns true, libnor always masks interrupts.
+
+If `die.partition_size` equals `die.size`, the flash has no partitions.
 
 ## Port to your OS
 
@@ -165,6 +195,7 @@ This works only on a single-core CPU.
 |---|---|
 | `nor_block_write()` | Erases, programs and verifies a block. Skips all steps that are not necessary. |
 | `nor_sync_read()`, `nor_sync_program()`, `nor_sync_erase()` | Read, program or erase the flash |
+| `nor_sync_read_start()`, `nor_sync_read_stop()` | Start and stop a direct memory read |
 | `nor_sync_blank_check()` | Lets the flash check that a block is completely erased. Only M18 and M58PR flashes can do this. |
 | `nor_sync_set_lock()`, `nor_sync_efa_set_lock()` | Lock or unlock all blocks in a range |
 | `nor_sync_get_lock()` | Reads the lock of a block |

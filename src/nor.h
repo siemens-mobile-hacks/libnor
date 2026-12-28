@@ -147,6 +147,7 @@ struct nor_operation_t {
 	bool is_resumed;
 	bool is_blank_check;
 	uint32_t resume_us;
+	uint32_t short_run_count;
 	uint32_t run_start_us;
 	uint32_t active_us;
 	nor_result_t result;
@@ -191,6 +192,7 @@ struct nor_die_t {
 	uint32_t min_resume_us;
 
 	nor_operation_t operations[NOR_OPERATION_COUNT];
+	nor_operation_t *suspended_by_read;
 };
 
 /*
@@ -270,8 +272,9 @@ nor_status_t nor_otp_get_lock(const nor_die_t *die, uint32_t offset, bool *is_lo
 nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
 
 /*
- * nor_suspend_start() suspends at once, unless the operation has just finished. min_resume_us only limits how often
- * nor_get_access() and nor_get_read_access() ask for a suspend, so that constant reads do not stop an erase.
+ * nor_suspend_start() suspends at once, unless the operation has just finished. nor_get_access() and
+ * nor_get_read_access() ask for a suspend at once too, but after several runs shorter than min_resume_us they let the
+ * operation run that long, so that constant reads do not stop an erase.
  * NOR_STATUS_DONE from nor_suspend_poll() means that nothing runs: the operation is suspended or has finished.
  * nor_resume() does nothing for a finished operation. An erase waits until the program inside it is done.
  */

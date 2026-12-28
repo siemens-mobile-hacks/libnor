@@ -39,6 +39,16 @@ void nor_impl_unlock(nor_die_t *die, bool mask_irq);
  */
 bool nor_impl_wait_irq(uint32_t us);
 
+/*
+ * After NOR_STATUS_DONE from nor_sync_read_start() the caller reads the range directly from memory until
+ * nor_sync_read_stop(). A program or an erase in the same partition is suspended for this time, in another partition it
+ * goes on. The caller keeps the lock of the die: no other libnor call for it in between, and other threads that need the
+ * die wait. A read of the block that is erased or of the data that is programmed waits for the end of the operation.
+ */
+nor_status_t nor_sync_read_start(nor_die_t *die, uint32_t offset, uint32_t size);
+void nor_sync_read_stop(nor_die_t *die);
+
+/* Copies the whole range between one start and one stop. */
 nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block);
 

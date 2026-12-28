@@ -4,9 +4,7 @@
 
 #include "nor-driver.h"
 
-#define NOR_SYNC_READ_SIZE		1024
 #define NOR_SYNC_EFA_READ_SIZE	256
-#define NOR_SYNC_BLANK_WORDS	8
 #define NOR_SYNC_RETRY_US		200
 #define NOR_SYNC_FIRST_DIVISOR	2
 #define NOR_SYNC_NEXT_DIVISOR	16
@@ -68,34 +66,43 @@ __nor_xip static void sync_copy_array(const nor_die_t *die, uint32_t offset, uin
 		data[position] = source[position];
 }
 
-__nor_xip static bool sync_try_read(nor_die_t *die, uint32_t offset, uint8_t *data, uint32_t size) {
+/* Called and returns with the lock held. */
+__nor_xip static bool sync_try_read_start(nor_die_t *die, uint32_t offset, uint32_t size) {
 	nor_access_t access = nor_get_read_access(die, offset, size, nor_impl_get_time_us());
-	if (access == NOR_ACCESS_WAIT)
+	if (access != NOR_ACCESS_NEEDS_SUSPEND)
+		return access == NOR_ACCESS_READY;
+
+	nor_operation_t *program = &die->operations[NOR_OPERATION_PROGRAM];
+	bool is_program_running = program->state == NOR_OPERATION_RUNNING;
+	if (!sync_suspend(die))
 		return false;
-	bool is_program_running = die->operations[NOR_OPERATION_PROGRAM].state == NOR_OPERATION_RUNNING;
-	if (access == NOR_ACCESS_NEEDS_SUSPEND && !sync_suspend(die))
-		return false;
-	sync_copy_array(die, offset, data, size);
-	if (access == NOR_ACCESS_NEEDS_SUSPEND)
-		nor_resume(die, is_program_running ? NOR_OPERATION_PROGRAM : NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	die->suspended_by_read = is_program_running ? program : &die->operations[NOR_OPERATION_ERASE];
 	return true;
 }
 
-__nor_xip nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
+__nor_xip nor_status_t nor_sync_read_start(nor_die_t *die, uint32_t offset, uint32_t size) {
 	if (offset > die->size || size > die->size - offset)
 		return NOR_STATUS_INVALID;
+	nor_impl_lock(die, false);
+	while (!sync_try_read_start(die, offset, size))
+		sync_sleep_unlocked(die, false, NOR_SYNC_RETRY_US);
+	return NOR_STATUS_DONE;
+}
 
-	uint8_t *bytes = (uint8_t *) data;
-	uint32_t position = 0;
-	while (position < size) {
-		uint32_t remaining = size - position;
-		uint32_t chunk = remaining < NOR_SYNC_READ_SIZE ? remaining : NOR_SYNC_READ_SIZE;
-		nor_impl_lock(die, false);
-		while (!sync_try_read(die, offset + position, bytes + position, chunk))
-			sync_sleep_unlocked(die, false, NOR_SYNC_RETRY_US);
-		nor_impl_unlock(die, false);
-		position += chunk;
+__nor_xip void nor_sync_read_stop(nor_die_t *die) {
+	if (die->suspended_by_read != NULL) {
+		nor_resume(die, die->suspended_by_read->type, nor_impl_get_time_us());
+		die->suspended_by_read = NULL;
 	}
+	nor_impl_unlock(die, false);
+}
+
+__nor_xip nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
+	nor_status_t status = nor_sync_read_start(die, offset, size);
+	if (status != NOR_STATUS_DONE)
+		return status;
+	sync_copy_array(die, offset, (uint8_t *) data, size);
+	nor_sync_read_stop(die);
 	return NOR_STATUS_DONE;
 }
 
@@ -163,16 +170,27 @@ __nor_xip static nor_result_t sync_program(
 }
 
 __nor_xip static bool sync_are_parts_blank(nor_die_t *die, uint32_t offset, uint32_t size) {
-	uint32_t words[NOR_SYNC_BLANK_WORDS];
-	uint32_t end = offset + size;
-	for (uint32_t i = offset - offset % sizeof(words); i < end; i += sizeof(words)) {
-		nor_sync_read(die, i, words, sizeof(words));
-		for (uint32_t j = 0; j < NOR_SYNC_BLANK_WORDS; j++) {
-			if (words[j] != 0xFFFFFFFF)
-				return false;
-		}
-	}
-	return true;
+	uint32_t pair_size = 2 * die->append_size;
+	uint32_t end = offset + size + pair_size - 1;
+	offset -= offset % pair_size;
+	end -= end % pair_size;
+
+	bool is_blank = true;
+	nor_sync_read_start(die, offset, end - offset);
+	for (uint32_t i = offset; i < end && is_blank; i += sizeof(uint32_t))
+		is_blank = *(const volatile uint32_t *) (die->base + i) == 0xFFFFFFFF;
+	nor_sync_read_stop(die);
+	return is_blank;
+}
+
+/* Returns the position of the first byte that a program changes, or size. */
+__nor_xip static uint32_t sync_find_change(nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size) {
+	uint32_t position = 0;
+	nor_sync_read_start(die, offset, size);
+	while (position < size && (die->base[offset + position] & ~data[position]) == 0)
+		position++;
+	nor_sync_read_stop(die);
+	return position;
 }
 
 /* A buffered program next to data in the same part timed out on an E71 with an M18 die, single words work. */
@@ -183,19 +201,14 @@ __nor_xip static nor_result_t sync_program_changes(
 	uint32_t size
 ) {
 	nor_result_t result = { .status = NOR_STATUS_DONE, .offset = offset };
-	uint32_t position = 0;
+	uint32_t position = sync_find_change(die, offset, data, size);
 	while (position < size && result.status == NOR_STATUS_DONE) {
-		uint8_t current[NOR_MIN_PROGRAM_SIZE];
 		uint32_t target = offset + position;
-		uint32_t available = sizeof(current) - target % sizeof(current);
+		uint32_t available = NOR_MIN_PROGRAM_SIZE - target % NOR_MIN_PROGRAM_SIZE;
 		uint32_t target_size = size - position < available ? size - position : available;
-		nor_sync_read(die, target, current, target_size);
-		bool is_changed = false;
-		for (uint32_t i = 0; i < target_size; i++)
-			is_changed |= (current[i] & ~data[position + i]) != 0;
-		if (is_changed)
-			result = sync_program(die, NOR_SPACE_ARRAY, target, data + position, target_size);
+		result = sync_program(die, NOR_SPACE_ARRAY, target, data + position, target_size);
 		position += target_size;
+		position += sync_find_change(die, offset + position, data + position, size - position);
 	}
 	return result;
 }
@@ -292,13 +305,13 @@ __nor_xip static nor_status_t sync_set_lock(
 	if (offset > space_size || size > space_size - offset)
 		return NOR_STATUS_INVALID;
 
-	bool mask_irq = nor_impl_is_code(die, 0, die->size);
 	uint32_t end = offset + size;
 	nor_status_t status = NOR_STATUS_DONE;
 	nor_block_t block;
 	while (offset < end && status == NOR_STATUS_DONE) {
 		if (!(is_efa ? nor_efa_get_block(die, offset, &block) : nor_get_block(die, offset, &block)))
 			return NOR_STATUS_INVALID;
+		bool mask_irq = sync_must_mask_irq(die, block.offset);
 		nor_impl_lock(die, mask_irq);
 		while ((status = nor_set_lock(die, &block, is_locked)) == NOR_STATUS_BUSY)
 			sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
@@ -318,7 +331,7 @@ __nor_xip nor_status_t nor_sync_efa_set_lock(nor_die_t *die, uint32_t offset, ui
 
 __nor_xip nor_status_t nor_sync_get_lock(nor_die_t *die, const nor_block_t *block, bool *is_locked) {
 	nor_block_t target = *block;
-	bool mask_irq = nor_impl_is_code(die, 0, die->size);
+	bool mask_irq = sync_must_mask_irq(die, target.offset);
 	nor_status_t status;
 	nor_impl_lock(die, mask_irq);
 	while ((status = nor_get_lock(die, &target, is_locked)) == NOR_STATUS_BUSY)
@@ -328,7 +341,7 @@ __nor_xip nor_status_t nor_sync_get_lock(nor_die_t *die, const nor_block_t *bloc
 }
 
 __nor_xip nor_status_t nor_sync_efa_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
-	bool mask_irq = nor_impl_is_code(die, 0, die->size);
+	bool mask_irq = sync_must_mask_irq(die, offset);
 	uint8_t *bytes = (uint8_t *) data;
 	nor_status_t status = NOR_STATUS_DONE;
 	for (uint32_t position = 0; position < size && status == NOR_STATUS_DONE; position += NOR_SYNC_EFA_READ_SIZE) {
@@ -343,7 +356,7 @@ __nor_xip nor_status_t nor_sync_efa_read(nor_die_t *die, uint32_t offset, void *
 }
 
 __nor_xip nor_status_t nor_sync_otp_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size) {
-	bool mask_irq = nor_impl_is_code(die, 0, die->size);
+	bool mask_irq = sync_must_mask_irq(die, die->otp_offset);
 	nor_status_t status;
 	nor_impl_lock(die, mask_irq);
 	while ((status = nor_otp_read(die, offset, data, size)) == NOR_STATUS_BUSY)
@@ -353,7 +366,7 @@ __nor_xip nor_status_t nor_sync_otp_read(nor_die_t *die, uint32_t offset, void *
 }
 
 __nor_xip nor_status_t nor_sync_otp_get_lock(nor_die_t *die, uint32_t offset, bool *is_locked) {
-	bool mask_irq = nor_impl_is_code(die, 0, die->size);
+	bool mask_irq = sync_must_mask_irq(die, die->otp_offset);
 	nor_status_t status;
 	nor_impl_lock(die, mask_irq);
 	while ((status = nor_otp_get_lock(die, offset, is_locked)) == NOR_STATUS_BUSY)

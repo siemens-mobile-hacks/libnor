@@ -9,6 +9,7 @@
 #define RACE_STEPS			32
 #define SAMPLE_SIZE			1024
 #define LIVELOCK_LIMIT_MS	60000
+#define QUICK_SUSPENDS		8
 
 static uint8_t data[SAMPLE_SIZE];
 static uint8_t other_sample[SAMPLE_SIZE];
@@ -80,8 +81,12 @@ static void test_erase(nor_die_t *die) {
 			nor_program_start(die, scratch.offset, data, size));
 	}
 	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE, now()));
-	test_eq_u32("suspend right after the resume has to wait", NOR_ACCESS_WAIT,
-		nor_get_read_access(die, spare.offset, size, now()));
+	uint32_t quick_suspends = 0;
+	while (nor_get_read_access(die, spare.offset, size, now()) == NOR_ACCESS_NEEDS_SUSPEND && suspend(die)) {
+		nor_resume(die, NOR_OPERATION_ERASE, now());
+		quick_suspends++;
+	}
+	test_eq_u32("the erase gets time to run after quick suspends", QUICK_SUSPENDS, quick_suspends);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, wait(die, NOR_OPERATION_ERASE).status);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
 	test_check("other blocks are kept", is_equal(die, spare.offset, data) &&
