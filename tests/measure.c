@@ -17,7 +17,7 @@ static nor_block_t spare;
 static uint32_t finished_in_suspend;
 
 static uint32_t now(void) {
-	return nor_impl_get_time_us(NULL);
+	return nor_impl_get_time_us();
 }
 
 static nor_result_t wait(nor_die_t *die, nor_operation_type_t type) {

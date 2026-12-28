@@ -11,3 +11,4 @@ extern uint32_t port_masked_sleeps;
 
 void port_set_sleep_hook(port_hook_t hook);
 void port_enable_masked_sleep(void);
+void port_set_code(const nor_block_t *code);

@@ -10,21 +10,21 @@
 #define MAX_BLOCK_SIZE	0x40000
 
 static uint8_t data[MAX_BLOCK_SIZE];
-static nor_sync_t sync;
+static nor_die_t *die;
 
 static nor_status_t program(uint32_t offset) {
-	return nor_sync_program(&sync, offset, data, sync.die->buffer_size).status;
+	return nor_sync_program(die, offset, data, die->buffer_size).status;
 }
 
 static void test_weak_block(const nor_block_t *block, uint32_t index) {
 	printf("# weak block %08lX\n", block->offset);
-	test_eq_u32("program fails again", NOR_STATUS_PROGRAM_FAILED, program(block->offset + sync.die->buffer_size));
+	test_eq_u32("program fails again", NOR_STATUS_PROGRAM_FAILED, program(block->offset + die->buffer_size));
 	if (index % 2 == 0) {
-		test_eq_u32("block write erases and writes", NOR_STATUS_DONE, nor_block_write(&sync, block, data).status);
-		test_eq_memory("content", data, flash_get_pointer(sync.die, block->offset), block->size);
+		test_eq_u32("block write erases and writes", NOR_STATUS_DONE, nor_block_write(die, block, data).status);
+		test_eq_memory("content", data, flash_get_pointer(die, block->offset), block->size);
 	} else {
-		test_eq_u32("erase completes", NOR_STATUS_DONE, nor_sync_erase(&sync, block).status);
-		test_check("block is blank", flash_is_blank(sync.die, block->offset, block->size));
+		test_eq_u32("erase completes", NOR_STATUS_DONE, nor_sync_erase(die, block).status);
+		test_check("block is blank", flash_is_blank(die, block->offset, block->size));
 		test_eq_u32("program completes after the erase", NOR_STATUS_DONE, program(block->offset));
 	}
 }
@@ -32,17 +32,17 @@ static void test_weak_block(const nor_block_t *block, uint32_t index) {
 int main(void) {
 	test_start("NOR with weakly erased blocks");
 	test_check("flash found", flash_mount() != 0);
-	sync.die = &flash_dies[0];
+	die = &flash_dies[0];
 	flash_fill(data, sizeof(data), 0x35);
-	test_check("chip reads blank", flash_is_blank(sync.die, 0, sync.die->size));
+	test_check("chip reads blank", flash_is_blank(die, 0, die->size));
 
 	uint32_t index = 0;
 	bool is_failed = true;
 	nor_block_t block;
-	for (uint32_t offset = 0; offset < sync.die->size; offset += block.size) {
+	for (uint32_t offset = 0; offset < die->size; offset += block.size) {
 		test_watchdog_serve();
-		nor_get_block(sync.die, offset, &block);
-		nor_sync_set_lock(&sync, &block, false);
+		nor_get_block(die, offset, &block);
+		nor_sync_set_lock(die, &block, false);
 		is_failed &= program(block.offset) == NOR_STATUS_PROGRAM_FAILED;
 		if (index < RECOVERED_BLOCKS)
 			test_weak_block(&block, index);

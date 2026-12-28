@@ -23,18 +23,17 @@ static void fill_image(uint8_t *image, const nor_die_t *die, uint32_t size, uint
 		flash_fill(image + i * (size / IMAGE_PIECES), die->buffer_size, seed + i);
 }
 
-static bool write_block(const nor_sync_t *sync, const nor_block_t *block, const uint8_t *image) {
+static bool write_block(nor_die_t *die, const nor_block_t *block, const uint8_t *image) {
 	for (uint32_t i = 0; i < MAX_ATTEMPTS; i++) {
-		if (nor_block_write(sync, block, image).status == NOR_STATUS_DONE)
-			return memcmp(flash_get_pointer(sync->die, block->offset), image, block->size) == 0;
+		if (nor_block_write(die, block, image).status == NOR_STATUS_DONE)
+			return memcmp(flash_get_pointer(die, block->offset), image, block->size) == 0;
 		failures++;
-		nor_reset(sync->die);
+		nor_reset(die);
 	}
 	return false;
 }
 
 static void test_die(nor_die_t *die) {
-	nor_sync_t sync = { .die = die };
 	nor_block_t first;
 	if (!test_check("two blank blocks found", flash_find_blank_blocks(die, 2, &first)))
 		return;
@@ -42,11 +41,11 @@ static void test_die(nor_die_t *die) {
 	die->erase_timeout_us = 4 * die->erase_typical_us;
 
 	fill_image(neighbour, die, first.size, 0x77);
-	test_check("neighbour block is written", write_block(&sync, &first, neighbour));
+	test_check("neighbour block is written", write_block(die, &first, neighbour));
 	failures = 0;
 	for (uint32_t i = 0; i < IMAGES; i++) {
 		fill_image(data, die, block.size, i * IMAGE_PIECES);
-		test_check("a finished write is correct", write_block(&sync, &block, data));
+		test_check("a finished write is correct", write_block(die, &block, data));
 	}
 	printf("# %lu failed attempts\n", failures);
 	test_check("power cuts broke some writes", failures != 0);

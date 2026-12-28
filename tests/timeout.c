@@ -11,7 +11,7 @@ static nor_result_t wait_erase(nor_die_t *die) {
 	nor_result_t result;
 	do {
 		test_watchdog_serve();
-		result = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL));
+		result = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
 	} while (result.status == NOR_STATUS_BUSY);
 	return result;
 }
@@ -20,10 +20,10 @@ static void test_late_poll(nor_die_t *die, const nor_block_t *block) {
 	test_category("Late poll");
 	die->erase_timeout_us = SHORT_TIMEOUT_US;
 	nor_erase_start(die, block);
-	test_eq_u32("erase is running", NOR_STATUS_BUSY, nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL)).status);
+	test_eq_u32("erase is running", NOR_STATUS_BUSY, nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status);
 	stopwatch_usleep_wd(4 * die->erase_typical_us);
 	test_eq_u32("finished erase is not a timeout", NOR_STATUS_DONE,
-		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL)).status);
+		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status);
 }
 
 static void test_suspended_time(nor_die_t *die, const nor_block_t *block) {
@@ -34,13 +34,13 @@ static void test_suspended_time(nor_die_t *die, const nor_block_t *block) {
 	}
 	die->erase_timeout_us = 2 * die->erase_typical_us;
 	nor_erase_start(die, block);
-	test_eq_u32("suspend", NOR_STATUS_DONE, nor_suspend_start(die, nor_impl_get_time_us(NULL)));
-	while (nor_suspend_poll(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_BUSY)
+	test_eq_u32("suspend", NOR_STATUS_DONE, nor_suspend_start(die, nor_impl_get_time_us()));
+	while (nor_suspend_poll(die, nor_impl_get_time_us()) == NOR_STATUS_BUSY)
 		;
 	test_eq_u32("erase is suspended", NOR_STATUS_SUSPENDED,
-		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL)).status);
+		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status);
 	stopwatch_usleep_wd(3 * die->erase_typical_us);
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL));
+	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
 	test_eq_u32("suspended time does not count", NOR_STATUS_DONE, wait_erase(die).status);
 }
 

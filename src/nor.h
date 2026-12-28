@@ -141,6 +141,7 @@ struct nor_operation_t {
 
 struct nor_die_t {
 	volatile uint8_t *base;
+	void *context;
 	const nor_driver_t *driver;
 
 	nor_command_set_t command_set;
@@ -184,6 +185,8 @@ struct nor_die_t {
  *
  * base is an uncached mapping of the whole die, contiguous and at least 4-byte aligned. A system that also reads the die
  * through a cache invalidates the range itself after a program or an erase.
+ *
+ * nor_probe() clears the whole structure. context belongs to the system, which sets it after nor_probe().
  */
 bool nor_probe(nor_die_t *die, volatile void *base);
 void nor_reset(nor_die_t *die);

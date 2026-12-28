@@ -11,12 +11,12 @@
 #define MAX_BUFFER_SIZE	1024
 
 static uint8_t data[MAX_BUFFER_SIZE];
-static nor_sync_t sync;
+static nor_die_t *die;
 
 static nor_status_t erase(uint32_t offset, nor_block_t *block) {
-	nor_get_block(sync.die, offset, block);
-	nor_sync_set_lock(&sync, block, false);
-	return nor_sync_erase(&sync, block).status;
+	nor_get_block(die, offset, block);
+	nor_sync_set_lock(die, block, false);
+	return nor_sync_erase(die, block).status;
 }
 
 static void test_erases(uint32_t offset) {
@@ -45,7 +45,7 @@ static void test_erases(uint32_t offset) {
 }
 
 static void test_programs(uint32_t offset) {
-	uint32_t size = sync.die->buffer_size;
+	uint32_t size = die->buffer_size;
 	uint32_t programs = 0;
 	uint32_t failures = 0;
 	bool is_expected = true;
@@ -55,7 +55,7 @@ static void test_programs(uint32_t offset) {
 		nor_block_t block;
 		bool is_erased = erase(offset, &block) == NOR_STATUS_DONE;
 		for (uint32_t i = 0; is_erased && i < block.size && programs < PROGRAMS; i += size, programs++) {
-			nor_status_t status = nor_sync_program(&sync, offset + i, data, size).status;
+			nor_status_t status = nor_sync_program(die, offset + i, data, size).status;
 			failures += status != NOR_STATUS_DONE;
 			is_expected &= status == NOR_STATUS_DONE || status == NOR_STATUS_PROGRAM_FAILED;
 		}
@@ -68,8 +68,8 @@ static void test_programs(uint32_t offset) {
 int main(void) {
 	test_start("NOR of a worn chip");
 	test_check("flash found", flash_mount() != 0);
-	sync.die = &flash_dies[0];
-	uint32_t offset = sync.die->size / 16;
+	die = &flash_dies[0];
+	uint32_t offset = die->size / 16;
 	flash_fill(data, sizeof(data), 0x35);
 	test_erases(offset);
 	test_programs(offset);

@@ -29,58 +29,55 @@ static void on_tick(void) {
 	irqs++;
 }
 
-static nor_status_t program(const nor_sync_t *sync, uint32_t offset, const void *data, uint32_t size) {
-	return nor_sync_otp_program(sync, offset, data, size).status;
+static nor_status_t program(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
+	return nor_sync_otp_program(die, offset, data, size).status;
 }
 
-static void check_content(const nor_sync_t *sync, const char *name) {
-	const nor_die_t *die = sync->die;
-	nor_sync_otp_read(sync, 0, readback, die->otp_size);
+static void check_content(nor_die_t *die, const char *name) {
+	nor_sync_otp_read(die, 0, readback, die->otp_size);
 	test_eq_memory(name, expected, readback, die->otp_size);
 	test_eq_memory("array is readable", array_sample, flash_get_pointer(die, die->otp_offset), die->otp_size);
 }
 
-static void test_refused(const nor_sync_t *sync) {
-	const nor_die_t *die = sync->die;
+static void test_refused(nor_die_t *die) {
 	test_category("Refused programs");
-	test_eq_u32("odd size", NOR_STATUS_INVALID, program(sync, die->otp_size - 2, WORDS, 1));
-	test_eq_u32("odd offset", NOR_STATUS_INVALID, program(sync, die->otp_size - 3, WORDS, 2));
-	test_eq_u32("past the end", NOR_STATUS_INVALID, program(sync, die->otp_size - 2, WORDS, 4));
+	test_eq_u32("odd size", NOR_STATUS_INVALID, program(die, die->otp_size - 2, WORDS, 1));
+	test_eq_u32("odd offset", NOR_STATUS_INVALID, program(die, die->otp_size - 3, WORDS, 2));
+	test_eq_u32("past the end", NOR_STATUS_INVALID, program(die, die->otp_size - 2, WORDS, 4));
 	for (uint32_t i = 0; i < die->otp_lock_count; i++)
-		test_eq_u32("lock word", NOR_STATUS_INVALID, program(sync, die->otp_locks[i], WORDS, 2));
+		test_eq_u32("lock word", NOR_STATUS_INVALID, program(die, die->otp_locks[i], WORDS, 2));
 	if (die->otp_lock_count > 1)
-		test_eq_u32("range over a lock word", NOR_STATUS_INVALID, program(sync, die->otp_locks[1] - 2, WORDS, 6));
+		test_eq_u32("range over a lock word", NOR_STATUS_INVALID, program(die, die->otp_locks[1] - 2, WORDS, 6));
 	uint32_t factory_offset = die->otp_lock_count != 0 ? 2 : 0;
-	nor_result_t result = nor_sync_otp_program(sync, factory_offset, "\0", 2);
+	nor_result_t result = nor_sync_otp_program(die, factory_offset, "\0", 2);
 	test_eq_u32("factory word is locked", NOR_STATUS_LOCKED, result.status);
 	test_eq_u32("error offset", factory_offset, result.offset);
-	check_content(sync, "OTP is untouched");
+	check_content(die, "OTP is untouched");
 }
 
-static void test_program(const nor_sync_t *sync, uint32_t offset) {
+static void test_program(nor_die_t *die, uint32_t offset) {
 	test_category("Program");
 	memcpy(expected + offset, WORDS, sizeof(WORDS));
-	test_eq_u32("three words", NOR_STATUS_DONE, program(sync, offset, WORDS, sizeof(WORDS)));
-	check_content(sync, "three words are written");
+	test_eq_u32("three words", NOR_STATUS_DONE, program(die, offset, WORDS, sizeof(WORDS)));
+	check_content(die, "three words are written");
 	expected[offset] = 0x04;
-	test_eq_u32("clear more bits", NOR_STATUS_DONE, program(sync, offset, expected + offset, 2));
-	check_content(sync, "bits are cleared");
+	test_eq_u32("clear more bits", NOR_STATUS_DONE, program(die, offset, expected + offset, 2));
+	check_content(die, "bits are cleared");
 }
 
-static void test_access(const nor_sync_t *sync, uint32_t offset, nor_status_t expected_status) {
-	nor_die_t *die = sync->die;
+static void test_access(nor_die_t *die, uint32_t offset, nor_status_t expected_status) {
 	nor_block_t erased;
 	test_category("Other operations");
 	if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &erased)))
 		return;
-	nor_sync_set_lock(sync, &erased, false);
+	nor_sync_set_lock(die, &erased, false);
 	nor_erase_start(die, &erased);
-	nor_suspend_start(die, nor_impl_get_time_us(NULL));
-	while (nor_suspend_poll(die, nor_impl_get_time_us(NULL)) == NOR_STATUS_BUSY)
+	nor_suspend_start(die, nor_impl_get_time_us());
+	while (nor_suspend_poll(die, nor_impl_get_time_us()) == NOR_STATUS_BUSY)
 		continue;
 	test_eq_u32("OTP waits for a suspended erase", NOR_STATUS_BUSY, nor_otp_program_start(die, offset, WORDS, 2));
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL));
-	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL)).status == NOR_STATUS_BUSY)
+	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
+	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
 		test_watchdog_serve();
 
 	test_eq_u32("start", NOR_STATUS_DONE, nor_otp_program_start(die, offset, WORDS, 2));
@@ -90,21 +87,19 @@ static void test_access(const nor_sync_t *sync, uint32_t offset, nor_status_t ex
 		uint32_t other = (partition + die->partition_size) % die->size;
 		test_eq_u32("other partition is ready", NOR_ACCESS_READY, nor_get_read_access(die, other, 2, 0));
 	}
-	test_eq_u32("suspend is refused", NOR_STATUS_BUSY, nor_suspend_start(die, nor_impl_get_time_us(NULL)));
+	test_eq_u32("suspend is refused", NOR_STATUS_BUSY, nor_suspend_start(die, nor_impl_get_time_us()));
 	nor_result_t result;
 	do {
-		result = nor_poll(die, NOR_OPERATION_PROGRAM, nor_impl_get_time_us(NULL));
+		result = nor_poll(die, NOR_OPERATION_PROGRAM, nor_impl_get_time_us());
 	} while (result.status == NOR_STATUS_BUSY);
 	test_eq_u32("finish", expected_status, result.status);
 	if (expected_status == NOR_STATUS_DONE)
 		memcpy(expected + offset, WORDS, 2);
-	check_content(sync, "OTP content");
+	check_content(die, "OTP content");
 }
 
-static void test_interrupts(const nor_sync_t *sync, uint32_t offset, uint32_t size) {
-	nor_sync_t code_sync = *sync;
-	code_sync.code_offset = sync->die->otp_offset;
-	code_sync.code_size = 1;
+static void test_interrupts(nor_die_t *die, uint32_t offset, uint32_t size) {
+	port_set_code(&(nor_block_t) { .offset = die->otp_offset, .size = 1 });
 	test_category("Partition with code");
 	flash_fill(expected + offset, size, 0x35);
 	irqs = 0;
@@ -112,13 +107,14 @@ static void test_interrupts(const nor_sync_t *sync, uint32_t offset, uint32_t si
 	timer_start(PERIOD_US, on_tick);
 	nor_status_t status = NOR_STATUS_DONE;
 	while (irqs < 10 && status == NOR_STATUS_DONE)
-		status = program(&code_sync, offset, expected + offset, size);
+		status = program(die, offset, expected + offset, size);
 	timer_stop();
+	port_set_code(&(nor_block_t) { 0 });
 	printf("# %lu interrupts, worst lateness %lu us\n", irqs, worst_lateness_us);
 	test_eq_u32("program", NOR_STATUS_DONE, status);
 	test_check("interrupts were not late", worst_lateness_us <= MAX_LATENESS_US);
 	test_check("no sleep under the lock", !port_has_lock_error && !port_is_locked);
-	check_content(sync, "range is written");
+	check_content(die, "range is written");
 }
 
 int main(void) {
@@ -127,23 +123,22 @@ int main(void) {
 	test_check("flash found", count != 0);
 	for (uint32_t i = 0; i < count; i++) {
 		nor_die_t *die = &flash_dies[i];
-		nor_sync_t sync = { .die = die };
 		if (die->otp_size == 0) {
-			test_eq_u32("die without OTP refuses", NOR_STATUS_INVALID, program(&sync, 0, WORDS, 2));
+			test_eq_u32("die without OTP refuses", NOR_STATUS_INVALID, program(die, 0, WORDS, 2));
 			continue;
 		}
 		memcpy(array_sample, flash_get_pointer(die, die->otp_offset), die->otp_size);
-		nor_sync_otp_read(&sync, 0, expected, die->otp_size);
-		test_refused(&sync);
+		nor_sync_otp_read(die, 0, expected, die->otp_size);
+		test_refused(die);
 		if (die->command_set == NOR_COMMAND_SET_AMD) {
-			test_eq_u32("customer word is locked", NOR_STATUS_LOCKED, program(&sync, AMD_USER_OFFSET, WORDS, 2));
-			test_access(&sync, AMD_USER_OFFSET, NOR_STATUS_LOCKED);
+			test_eq_u32("customer word is locked", NOR_STATUS_LOCKED, program(die, AMD_USER_OFFSET, WORDS, 2));
+			test_access(die, AMD_USER_OFFSET, NOR_STATUS_LOCKED);
 			continue;
 		}
-		test_program(&sync, INTEL_USER_OFFSET);
-		test_access(&sync, INTEL_USER_OFFSET + sizeof(WORDS), NOR_STATUS_DONE);
+		test_program(die, INTEL_USER_OFFSET);
+		test_access(die, INTEL_USER_OFFSET + sizeof(WORDS), NOR_STATUS_DONE);
 		if (die->otp_size > INTEL_SECOND_OFFSET)
-			test_interrupts(&sync, INTEL_SECOND_OFFSET, 32);
+			test_interrupts(die, INTEL_SECOND_OFFSET, 32);
 	}
 	return test_finish();
 }

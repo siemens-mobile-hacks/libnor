@@ -24,7 +24,7 @@ static uint32_t suspends;
 static uint32_t errors;
 
 static uint32_t now(void) {
-	return nor_impl_get_time_us(NULL);
+	return nor_impl_get_time_us();
 }
 
 static uint32_t get_random(uint32_t limit) {
@@ -103,22 +103,22 @@ static nor_status_t erase_with_requests(void) {
 	return status;
 }
 
-static void test_programs(const nor_sync_t *sync) {
+static void test_programs(void) {
 	test_category("Suspends during programs");
 	while (programs < PROGRAMS)
 		program_next();
 	printf("# %lu suspends\n", suspends);
 	test_eq_u32("every request succeeded", 0, errors);
-	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(sync, &scratch).status);
+	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(die, &scratch).status);
 }
 
-static void test_erase(const nor_sync_t *sync) {
+static void test_erase(void) {
 	test_category("Suspends during an erase");
 	programs = 0;
 	suspends = 0;
 	errors = 0;
 	test_eq_u32("fill the block", NOR_STATUS_DONE,
-		nor_sync_program(sync, target.offset, data, die->buffer_size).status);
+		nor_sync_program(die, target.offset, data, die->buffer_size).status);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, erase_with_requests());
 	printf("# %lu suspends, %lu programs\n", suspends, programs);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
@@ -127,28 +127,27 @@ static void test_erase(const nor_sync_t *sync) {
 	for (uint32_t i = 0; i < programs; i++)
 		is_written &= memcmp(flash_get_pointer(die, scratch.offset + i * die->buffer_size), data, die->buffer_size) == 0;
 	test_check("programs are written", is_written);
-	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(sync, &scratch).status);
+	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(die, &scratch).status);
 }
 
 int main(void) {
 	test_start("NOR with requests at random times");
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
-	nor_sync_t sync = { .die = die };
 	if (!test_check("three blank blocks found", flash_find_blank_blocks(die, 3, &target)))
 		return test_finish();
 	spare = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
 	scratch = (nor_block_t) { .offset = target.offset + 2 * target.size, .size = target.size };
-	nor_sync_set_lock(&sync, &target, false);
-	nor_sync_set_lock(&sync, &spare, false);
-	nor_sync_set_lock(&sync, &scratch, false);
+	nor_sync_set_lock(die, &target, false);
+	nor_sync_set_lock(die, &spare, false);
+	nor_sync_set_lock(die, &scratch, false);
 	flash_fill(data, sizeof(data), 0x35);
 	test_eq_u32("prepare the read block", NOR_STATUS_DONE,
-		nor_sync_program(&sync, spare.offset, data, die->buffer_size).status);
+		nor_sync_program(die, spare.offset, data, die->buffer_size).status);
 
-	test_programs(&sync);
+	test_programs();
 	for (uint32_t i = 0; i < ERASES; i++)
-		test_erase(&sync);
-	test_eq_u32("clean the read block", NOR_STATUS_DONE, nor_sync_erase(&sync, &spare).status);
+		test_erase();
+	test_eq_u32("clean the read block", NOR_STATUS_DONE, nor_sync_erase(die, &spare).status);
 	return test_finish();
 }

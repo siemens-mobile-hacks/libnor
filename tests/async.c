@@ -34,7 +34,7 @@ static uint32_t ticks;
 static void finish_request(void) {
 	step = ASYNC_IDLE;
 	requests++;
-	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us(NULL));
+	nor_resume(die, NOR_OPERATION_ERASE, nor_impl_get_time_us());
 }
 
 static void start_program(void) {
@@ -56,7 +56,7 @@ static void poll_erase(uint32_t now_us) {
 }
 
 static void on_tick(void) {
-	uint32_t now_us = nor_impl_get_time_us(NULL);
+	uint32_t now_us = nor_impl_get_time_us();
 	switch (step) {
 		case ASYNC_IDLE:
 			if (erase_status == NOR_STATUS_BUSY)
@@ -81,7 +81,6 @@ int main(void) {
 	test_start("NOR from a timer interrupt");
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
-	nor_sync_t sync = { .die = die };
 	if (!die->can_program_in_erase_suspend) {
 		test_skip("programs during an erase", "the chip cannot do it");
 		return test_finish();
@@ -91,11 +90,11 @@ int main(void) {
 	spare = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
 	scratch = (nor_block_t) { .offset = target.offset + 2 * target.size, .size = target.size };
 	flash_fill(data, sizeof(data), 0x35);
-	nor_sync_set_lock(&sync, &target, false);
-	nor_sync_set_lock(&sync, &spare, false);
-	nor_sync_set_lock(&sync, &scratch, false);
-	nor_sync_program(&sync, target.offset, data, die->buffer_size);
-	nor_sync_program(&sync, spare.offset, data, die->buffer_size);
+	nor_sync_set_lock(die, &target, false);
+	nor_sync_set_lock(die, &spare, false);
+	nor_sync_set_lock(die, &scratch, false);
+	nor_sync_program(die, target.offset, data, die->buffer_size);
+	nor_sync_program(die, spare.offset, data, die->buffer_size);
 
 	test_eq_u32("erase starts", NOR_STATUS_DONE, nor_erase_start(die, &target));
 	timer_start(TICK_US, on_tick);
@@ -113,7 +112,7 @@ int main(void) {
 	for (uint32_t i = 0; i < requests; i++)
 		is_written &= memcmp(flash_get_pointer(die, scratch.offset + i * die->buffer_size), data, die->buffer_size) == 0;
 	test_check("programs are written", is_written);
-	test_eq_u32("clean the read block", NOR_STATUS_DONE, nor_sync_erase(&sync, &spare).status);
-	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(&sync, &scratch).status);
+	test_eq_u32("clean the read block", NOR_STATUS_DONE, nor_sync_erase(die, &spare).status);
+	test_eq_u32("clean the programmed block", NOR_STATUS_DONE, nor_sync_erase(die, &scratch).status);
 	return test_finish();
 }
