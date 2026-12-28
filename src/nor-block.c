@@ -3,20 +3,19 @@
 #define NOR_BLOCK_PIECE_WORDS	64
 #define NOR_BLOCK_BLANK_WORD	0xFFFFFFFF
 
-__nor_xip static void block_read(
+__nor_xip static bool block_read(
 	nor_die_t *die,
 	const nor_block_t *block,
 	uint32_t offset,
 	void *data,
 	uint32_t size
 ) {
-	if (block->is_efa) {
-		nor_sync_efa_read(die, block->offset + offset, data, size);
-	} else {
-		nor_sync_read(die, block->offset + offset, data, size);
-	}
+	if (block->is_efa)
+		return nor_sync_efa_read(die, block->offset + offset, data, size) == NOR_STATUS_DONE;
+	return nor_sync_read(die, block->offset + offset, data, size) == NOR_STATUS_DONE;
 }
 
+/* Data that cannot be read counts as different, the next operation then returns the error. */
 __nor_xip static uint32_t block_find_difference(
 	nor_die_t *die,
 	const nor_block_t *block,
@@ -29,7 +28,8 @@ __nor_xip static uint32_t block_find_difference(
 	for (uint32_t position = 0; position < size; position += sizeof(piece)) {
 		uint32_t remaining = size - position;
 		uint32_t piece_size = remaining < sizeof(piece) ? remaining : sizeof(piece);
-		block_read(die, block, offset + position, piece, piece_size);
+		if (!block_read(die, block, offset + position, piece, piece_size))
+			return position;
 		for (uint32_t i = 0; i < piece_size; i++) {
 			if (bytes[i] != data[position + i])
 				return position + i;
@@ -44,7 +44,8 @@ __nor_xip static bool block_is_blank(nor_die_t *die, const nor_block_t *block, u
 		uint32_t remaining = size - position;
 		uint32_t piece_size = remaining < sizeof(piece) ? remaining : sizeof(piece);
 		piece[(piece_size - 1) / sizeof(piece[0])] = NOR_BLOCK_BLANK_WORD;
-		block_read(die, block, offset + position, piece, piece_size);
+		if (!block_read(die, block, offset + position, piece, piece_size))
+			return false;
 		for (uint32_t i = 0; i * sizeof(piece[0]) < piece_size; i++) {
 			if (piece[i] != NOR_BLOCK_BLANK_WORD)
 				return false;

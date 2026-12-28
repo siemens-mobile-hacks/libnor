@@ -49,11 +49,25 @@ static void test_timeout(nor_die_t *die, const nor_block_t *block, uint32_t time
 	die->erase_timeout_us = SHORT_TIMEOUT_US;
 	nor_erase_start(die, block);
 	test_eq_u32("running erase times out", NOR_STATUS_TIMEOUT, wait_erase(die).status);
-	stopwatch_usleep_wd(4 * die->erase_typical_us);
-	nor_reset(die);
 	die->erase_timeout_us = timeout_us;
-	nor_erase_start(die, block);
-	test_eq_u32("next erase completes", NOR_STATUS_DONE, wait_erase(die).status);
+
+	uint8_t sample = 0;
+	uint32_t other = (block->offset + die->partition_size) % die->size;
+	bool is_locked;
+	test_eq_u32("next erase is refused", NOR_STATUS_TIMEOUT, nor_erase_start(die, block));
+	test_eq_u32("next program is refused", NOR_STATUS_TIMEOUT, nor_sync_program(die, other, &sample, 1).status);
+	if (die->can_lock)
+		test_eq_u32("a lock command is refused", NOR_STATUS_TIMEOUT, nor_get_lock(die, block, &is_locked));
+	test_eq_u32("read of the busy partition is refused", NOR_STATUS_TIMEOUT,
+		nor_sync_read(die, block->offset + block->size, &sample, 1));
+	if (die->partition_size != die->size)
+		test_eq_u32("other partition is readable", NOR_STATUS_DONE, nor_sync_read(die, other, &sample, 1));
+	test_eq_u32("the timeout stays", NOR_STATUS_TIMEOUT,
+		nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status);
+
+	stopwatch_usleep_wd(4 * die->erase_typical_us);
+	test_eq_u32("the ready chip works again", NOR_STATUS_DONE, nor_sync_read(die, block->offset, &sample, 1));
+	test_eq_u32("next erase completes", NOR_STATUS_DONE, nor_sync_erase(die, block).status);
 	test_check("block is blank", flash_is_blank(die, block->offset, block->size));
 }
 
@@ -62,7 +76,7 @@ int main(void) {
 	test_check("flash found", flash_mount() != 0);
 	nor_die_t *die = &flash_dies[0];
 	nor_block_t block;
-	if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &block)))
+	if (!test_check("two blank blocks found", flash_find_blank_blocks(die, 2, &block)))
 		return test_finish();
 	test_eq_u32("unlock", NOR_STATUS_DONE, nor_set_lock(die, &block, false));
 	uint32_t timeout_us = die->erase_timeout_us;

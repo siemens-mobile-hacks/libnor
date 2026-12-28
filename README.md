@@ -54,16 +54,19 @@ bool settings_load(settings_t *settings) {
 	if (nor_sync_read_start(&die, SETTINGS_OFFSET, sizeof(*settings)) != NOR_STATUS_DONE)
 		return false;
 	*settings = *(const settings_t *) (FLASH_BASE + SETTINGS_OFFSET);
-	nor_sync_read_stop(&die);
+	nor_sync_read_stop(&die, SETTINGS_OFFSET, sizeof(*settings));
 	return true;
 }
 ```
 
-If the same partition is busy, `nor_sync_read_start()` suspends the program or erase. `nor_sync_read_stop()` continues it.
-If a different partition is busy, the program or erase does not stop.
+Many threads can read at the same time. A read does not wait for work in a different partition, and does not stop it.
 
-Read all related data between one start and one stop. Do not call other libnor functions for this die between them.
-Keep this time short, because other threads cannot use the die.
+If the same partition is busy, the read suspends the program or erase. The last reader of the partition continues it.
+If the operation ends sooner than a suspend takes (approximately 20 µs), the read waits for the end.
+A read of the block that is erased always waits for the end of the erase.
+
+Read all related data between one start and one stop. Between them, call no libnor function that writes, erases or locks.
+Keep this time short, because a program or erase in this partition cannot continue. If the reads never pause, it cannot finish.
 
 `nor_sync_read()` does these steps for each 1 KB and copies the data.
 
@@ -85,7 +88,7 @@ Write these six functions:
 |---|---|
 | `nor_impl_get_time_us()` | Returns a 32-bit microsecond clock. The clock must also count while interrupts are masked. |
 | `nor_impl_sleep_us()` | Lets other threads run. It can return early. |
-| `nor_impl_lock()` | Takes the mutex of the die. If `mask_irq` is true, it then masks the interrupts. |
+| `nor_impl_lock()` | Takes the mutex of the die. A mutex with priority inheritance is best. If `mask_irq` is true, it then masks the interrupts. |
 | `nor_impl_unlock()` | Does the opposite. |
 | `nor_impl_is_code()` | Tells if code runs from this range of the die. Interrupt handlers are also code. |
 | `nor_impl_wait_irq()` | Tells if a masked interrupt waits. |
@@ -154,6 +157,15 @@ __nor_xip bool nor_impl_wait_irq(uint32_t _us) {
 ```
 
 If no code runs from the flash, `nor_impl_is_code()` and `nor_impl_wait_irq()` return false, and `mask_irq` is always false.
+
+## Flash that does not finish
+
+`NOR_STATUS_TIMEOUT` means that the flash is still busy after its time limit. Its partition does not return data.
+
+libnor then sends no new commands. Calls that need the busy partition or a new operation return `NOR_STATUS_TIMEOUT`.
+Reads of other partitions work. When the flash is ready again, the next call works.
+
+If the partition contains code, libnor cannot return, because the CPU cannot run the code. Use a watchdog to reset the system.
 
 ## Run code from the same flash
 

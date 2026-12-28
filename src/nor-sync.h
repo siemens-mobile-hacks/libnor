@@ -12,7 +12,8 @@ extern "C" {
  * Code can run from the die on a single core only. While a partition with code is busy, everything libnor touches must
  * be in RAM: libnor itself, nor_impl_*() and all they call, the stack, nor_die_t, its context and the programmed data.
  * The linker script proves it for code and constants, see tests/xip-image.ld. Nothing checks the data.
- * To let an interrupt run while it loads the program buffer, libnor also writes to a block next to the target.
+ * To let an interrupt or a read run while it loads the program buffer, libnor also writes to a block next to the
+ * target.
  * nor_probe() and nor_reset() do not lock the die, the caller masks interrupts around them.
  */
 
@@ -26,8 +27,9 @@ void nor_impl_sleep_us(uint32_t us);
 bool nor_impl_is_code(const nor_die_t *die, uint32_t offset, uint32_t size);
 
 /*
- * lock gives the caller the die, unlock returns it. With mask_irq lock also masks every interrupt whose handler is in
- * the die, FIQ included, and unlock restores the mask.
+ * lock and unlock protect nor_die_t and the command sequences. Without mask_irq libnor holds the lock for one status
+ * read, one command or a part of the program buffer, never while the die works. With mask_irq lock also masks every
+ * interrupt whose handler is in the die, FIQ included, and unlock restores the mask.
  */
 void nor_impl_lock(nor_die_t *die, bool mask_irq);
 void nor_impl_unlock(nor_die_t *die, bool mask_irq);
@@ -41,15 +43,25 @@ bool nor_impl_wait_irq(uint32_t us);
 
 /*
  * After NOR_STATUS_DONE from nor_sync_read_start() the caller reads the range directly from memory until
- * nor_sync_read_stop(). A program or an erase in the same partition is suspended for this time, in another partition it
- * goes on. The caller keeps the lock of the die: no other libnor call for it in between, and other threads that need the
- * die wait. A read of the block that is erased or of the data that is programmed waits for the end of the operation.
+ * nor_sync_read_stop() with the same range. Any number of threads can read at once, and nothing in another partition
+ * makes a read wait.
+ * A program or an erase in the same partition is suspended until its last reader stops. It is not suspended if its end
+ * is closer than the end of a suspend. A read of the block that is erased or of the data that is programmed waits for
+ * the end of the operation.
+ * Reads that never pause can keep a program or an erase from its end.
+ * Between start and stop the caller only reads: a program, an erase or a lock can wait for this read forever.
+ * NOR_STATUS_TIMEOUT means that the partition is stuck, see nor_poll(). Do not call nor_sync_read_stop() then.
  */
 nor_status_t nor_sync_read_start(nor_die_t *die, uint32_t offset, uint32_t size);
-void nor_sync_read_stop(nor_die_t *die);
+void nor_sync_read_stop(nor_die_t *die, uint32_t offset, uint32_t size);
 
-/* Copies the range in parts of 1 KB. Between the parts other threads can use the die. */
+/* Copies the range in parts of 1 KB, a suspended operation continues between the parts. */
 nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
+
+/*
+ * A program and an erase return NOR_STATUS_TIMEOUT when the die is still busy after its time limit. The next calls
+ * return it too, until the die is ready again. In a partition with code they do not return, because nothing can run.
+ */
 nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block);
 
 /*

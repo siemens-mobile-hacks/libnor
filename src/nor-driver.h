@@ -48,6 +48,8 @@ nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const v
 
 bool nor_is_program_valid(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size);
 bool nor_is_append(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size);
+const nor_operation_t *nor_find_active(const nor_die_t *die);
+bool nor_is_stuck(const nor_die_t *die);
 const nor_otp_region_t *nor_find_otp_region(const nor_die_t *die, uint32_t offset);
 bool nor_is_otp_writable(const nor_die_t *die, uint32_t offset, uint32_t size);
 

@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #define NOR_MAX_REGIONS			8
+#define NOR_MAX_PARTITIONS		32
 #define NOR_CFI_DUMP_WORDS		384
 #define NOR_EFA_PROGRAM_SIZE	2
 #define NOR_OTP_PROGRAM_SIZE	2
@@ -145,6 +146,8 @@ struct nor_operation_t {
 	uint32_t typical_us;
 	bool is_timed;
 	bool is_blank_check;
+	bool is_stuck;
+	bool is_suspended_by_request;
 	uint32_t run_start_us;
 	uint32_t active_us;
 	nor_result_t result;
@@ -163,6 +166,7 @@ struct nor_die_t {
 	uint32_t region_count;
 	nor_region_t regions[NOR_MAX_REGIONS];
 	uint32_t partition_size;
+	uint32_t partition_shift;
 	uint32_t program_unit;
 	uint32_t append_size;
 	uint32_t buffer_size;
@@ -188,7 +192,7 @@ struct nor_die_t {
 	uint32_t erase_timeout_us;
 
 	nor_operation_t operations[NOR_OPERATION_COUNT];
-	nor_operation_t *suspended_by_read;
+	uint16_t partition_readers[NOR_MAX_PARTITIONS];
 };
 
 /*
@@ -258,13 +262,19 @@ nor_status_t nor_otp_program_start(nor_die_t *die, uint32_t offset, const void *
 nor_status_t nor_otp_lock_start(nor_die_t *die, uint32_t offset);
 nor_status_t nor_otp_get_lock(const nor_die_t *die, uint32_t offset, bool *is_locked);
 
-/* Returns the result once; until then a finished operation keeps its slot. */
+/*
+ * Returns the result once; until then a finished operation keeps its slot.
+ * NOR_STATUS_TIMEOUT means that the die is still busy after the time limit. Its partition does not return data, and
+ * other calls return NOR_STATUS_TIMEOUT too. Poll again until the late result comes, or reset the hardware and call
+ * nor_reset().
+ */
 nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);
 
 /*
  * nor_suspend_start() suspends at once, unless the operation has just finished. libnor sets no minimum time between a
  * resume and the next suspend: an erase that is suspended all the time may never finish.
  * NOR_STATUS_DONE from nor_suspend_poll() means that nothing runs: the operation is suspended or has finished.
+ * NOR_STATUS_TIMEOUT means that the die did not react in time, see nor_poll().
  * nor_resume() does nothing for a finished operation. An erase waits until the program inside it is done.
  */
 nor_status_t nor_suspend_start(nor_die_t *die, uint32_t now_us);

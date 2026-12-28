@@ -11,7 +11,7 @@ jobs=1
 
 get_chip_props() {
 	case "$1" in
-		timeout) echo "strict = false" ;;
+		choice) echo "strict = true, time-min = 1000, time-max = 1000" ;;
 		hang) echo "strict = false, hang-operation = 1" ;;
 		faults) echo "strict = true, fail-program = 5, fail-erase = 3, bad-block = 0x100000" ;;
 		power-cut) echo "strict = true, power-cut-operations = 100" ;;

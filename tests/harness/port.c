@@ -11,6 +11,9 @@ bool port_has_lock_error;
 uint32_t port_sleeps;
 uint32_t port_masked_sleeps;
 uint32_t port_masked_locks;
+bool port_measures_locks;
+uint32_t port_longest_lock_us;
+static uint32_t port_lock_start_us;
 static bool port_can_sleep_masked;
 static bool port_irq_was_disabled;
 static port_hook_t port_sleep_hook;
@@ -43,9 +46,15 @@ __nor_xip void nor_impl_lock(__attribute__((unused)) nor_die_t *_die, bool mask_
 		port_irq_was_disabled = cpu_enable_irq(false);
 		port_masked_locks++;
 	}
+	if (port_measures_locks)
+		port_lock_start_us = nor_impl_get_time_us();
 }
 
 __nor_xip void nor_impl_unlock(__attribute__((unused)) nor_die_t *_die, bool mask_irq) {
+	if (port_measures_locks && !mask_irq) {
+		uint32_t locked_us = nor_impl_get_time_us() - port_lock_start_us;
+		port_longest_lock_us = locked_us > port_longest_lock_us ? locked_us : port_longest_lock_us;
+	}
 	port_has_lock_error |= !port_is_locked;
 	port_is_locked = false;
 	if (mask_irq)
