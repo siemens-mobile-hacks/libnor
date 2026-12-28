@@ -14,7 +14,8 @@
 #define AMD_CFI_DUMP_WORDS					256
 #define AMD_ADVANCED_PROTECTION				0x08
 #define AMD_ERASE_SUSPEND_PROGRAM			2
-#define AMD_COMMAND_RANGE					0x1000
+/* Address bits from A14 up are free in the command cycles of the S29WS-N, older chips leave more bits free. */
+#define AMD_COMMAND_RANGE					0x8000
 #define AMD_REGIONS_REVERSED				3
 /* The datasheets ask for 4 us, a clock of whole microseconds may lose one. */
 #define AMD_STATUS_DELAY_US					5
