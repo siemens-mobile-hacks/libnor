@@ -40,7 +40,7 @@ int main(void) {
 	bool is_failed = true;
 	nor_block_t block;
 	for (uint32_t offset = 0; offset < die->size; offset += block.size) {
-		test_watchdog_serve();
+		port_keep_alive();
 		nor_get_block(die, offset, &block);
 		nor_sync_set_lock(die, block.offset, block.size, false);
 		is_failed &= program(block.offset) == NOR_STATUS_PROGRAM_FAILED;

@@ -11,6 +11,7 @@
 #define RECORD_COUNT	4
 #define LARGE_SIZE		8192
 #define MAX_LOCK_US		200
+#define MAX_PROGRAMS	64
 
 static uint8_t data[SAMPLE_SIZE];
 static uint8_t large[LARGE_SIZE];
@@ -40,6 +41,8 @@ static void read_spare(__attribute__((unused)) uint32_t _sleep_us) {
 static void read_and_program(uint32_t sleep_us) {
 	uint32_t size = die->buffer_size;
 	read_spare(sleep_us);
+	if (programs == MAX_PROGRAMS)
+		return;
 	nor_result_t result = nor_sync_program(
 		die, scratch.offset + programs * size, data, size
 	);
@@ -72,7 +75,7 @@ static void test_read_keeps_erase_suspended(void) {
 	test_eq_u32("the erase of another caller stays suspended", NOR_OPERATION_SUSPENDED, erase->state);
 	nor_resume(die, NOR_OPERATION_ERASE);
 	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
-		test_watchdog_serve();
+		port_keep_alive();
 }
 
 static void read_records(__attribute__((unused)) uint32_t _sleep_us) {
@@ -197,6 +200,7 @@ static void test_read_speed(void) {
 
 int main(void) {
 	test_start("NOR blocking calls with a second user");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	uint32_t size = die->buffer_size;

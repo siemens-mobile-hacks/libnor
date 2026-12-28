@@ -41,7 +41,7 @@ static void check(bool is_correct) {
 static nor_status_t wait(nor_operation_type_t type) {
 	nor_status_t status;
 	do {
-		test_watchdog_serve();
+		port_keep_alive();
 		status = nor_poll(die, type, now()).status;
 	} while (status == NOR_STATUS_BUSY);
 	return status;
@@ -132,6 +132,7 @@ static void test_erase(void) {
 
 int main(void) {
 	test_start("NOR with requests at random times");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	if (!test_check("three blank blocks found", flash_find_blank_blocks(die, 3, &target)))

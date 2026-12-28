@@ -20,7 +20,7 @@ static void look_during_check(__attribute__((unused)) uint32_t _sleep_us) {
 	uint32_t other_partition = (block.offset + die->partition_size) % die->size;
 	read_access = nor_get_read_access(die, other_partition, 2);
 	suspend_status = nor_suspend_start(die, now_us);
-	program_status = nor_program_start(die, other_partition, "\0\0", 2);
+	program_status = nor_program_start(die, block.offset, "\0\0", 2);
 }
 
 /* The chip starts with half-erased blocks that read as blank, see run.sh. */

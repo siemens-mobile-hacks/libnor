@@ -15,6 +15,7 @@ static void write_block(nor_die_t *die, const nor_block_t *block, const char *na
 	guard_enter((uintptr_t) flash_get_pointer(die, block->offset));
 	nor_status_t status = nor_block_write(die, block, data).status;
 	guard_leave();
+	port_keep_alive();
 	test_eq_u32(name, NOR_STATUS_DONE, status);
 	test_eq_memory("block content", data, flash_get_pointer(die, block->offset), block->size);
 }
@@ -61,6 +62,7 @@ static void test_die(nor_die_t *die) {
 	write_block(die, &block, "rewrite with an erase");
 	memset(data, 0xFF, block.size);
 	write_block(die, &block, "write back to blank");
+	port_keep_alive();
 	test_check("previous block is untouched", flash_is_blank(die, first.offset, first.size));
 	test_check("next block is untouched", flash_is_blank(die, block.offset + block.size, block.size));
 }

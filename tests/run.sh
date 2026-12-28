@@ -86,10 +86,12 @@ shift $((OPTIND - 1))
 tests=("$@")
 
 if [[ -n $phone ]]; then
-	if [[ $1 == otp-* ]]; then
-		echo "$1 changes the OTP forever, it runs only in the emulator" >&2
-		exit 2
-	fi
+	case "$1" in
+		otp-* | spaces | blank-check | faults | hang | power-cut | weak | worn | xip-image)
+			echo "$1 writes the OTP or the EFA, or needs a chip that only the emulator has" >&2
+			exit 2
+			;;
+	esac
 	cmake -S "$tests_dir" -B "$build_dir/$phone" -DBSP_PATH="$emu_dir/bsp" -DBOARD="$phone" -DBOOT=extram >/dev/null
 	cmake --build "$build_dir/$phone" --target "$1" >/dev/null
 	exec "$emu_dir/bsp/boot.sh" "$build_dir/$phone/$1.bin" --device "$port"

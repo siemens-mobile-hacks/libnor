@@ -24,7 +24,7 @@ static uint32_t now(void) {
 static nor_result_t wait(nor_die_t *die, nor_operation_type_t type) {
 	nor_result_t result;
 	do {
-		test_watchdog_serve();
+		port_keep_alive();
 		result = nor_poll(die, type, now());
 	} while (result.status == NOR_STATUS_BUSY);
 	return result;
@@ -119,7 +119,7 @@ static void test_livelock(nor_die_t *die) {
 	nor_erase_start(die, &target);
 	nor_result_t result;
 	do {
-		test_watchdog_serve();
+		port_keep_alive();
 		nor_access_t access = nor_get_read_access(die, spare.offset, die->buffer_size);
 		if (access == NOR_ACCESS_NEEDS_SUSPEND && suspend(die)) {
 			suspends++;
@@ -166,6 +166,7 @@ static void test_race(nor_die_t *die) {
 
 int main(void) {
 	test_start("NOR suspend");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	nor_die_t *die = &flash_dies[0];
 	if (!die->can_suspend_erase) {

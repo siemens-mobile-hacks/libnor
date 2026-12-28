@@ -26,7 +26,7 @@ static volatile uint32_t worst_lateness_us;
 
 static void on_tick(void) {
 	worst_lateness_us = MAX(worst_lateness_us, timer_get_lateness_us());
-	test_watchdog_serve();
+	port_keep_alive();
 	irqs++;
 }
 
@@ -94,7 +94,7 @@ static void test_access(nor_die_t *die, uint32_t offset, nor_status_t expected_s
 	test_eq_u32("OTP waits for a suspended erase", NOR_STATUS_BUSY, nor_otp_program_start(die, offset, WORDS, 2));
 	nor_resume(die, NOR_OPERATION_ERASE);
 	while (nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
-		test_watchdog_serve();
+		port_keep_alive();
 
 	test_eq_u32("start", NOR_STATUS_DONE, nor_otp_program_start(die, offset, WORDS, 2));
 	uint32_t partition = die->otp_offset - die->otp_offset % die->partition_size;

@@ -86,7 +86,7 @@ static void test_nested_program(void) {
 	test_eq_u32("erase resumes", NOR_STATUS_DONE, nor_resume(die, NOR_OPERATION_ERASE));
 	nor_status_t status;
 	while ((status = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status) == NOR_STATUS_BUSY)
-		test_watchdog_serve();
+		port_keep_alive();
 	test_eq_u32("erase completes", NOR_STATUS_DONE, status);
 	test_check("erased block is blank", flash_is_blank(die, target.offset, target.size));
 }

@@ -11,6 +11,7 @@
 #define TICK_US			1000
 #define REQUEST_TICKS	20
 #define LIMIT_MS		20000
+#define MAX_REQUESTS	128
 
 enum async_step_t {
 	ASYNC_IDLE,
@@ -50,7 +51,7 @@ static void poll_erase(uint32_t now_us) {
 		erase_status = status;
 		return;
 	}
-	bool is_requested = ++ticks % REQUEST_TICKS == 0;
+	bool is_requested = ++ticks % REQUEST_TICKS == 0 && requests < MAX_REQUESTS;
 	if (is_requested && nor_suspend_start(die, now_us) == NOR_STATUS_DONE)
 		step = ASYNC_SUSPENDING;
 }
@@ -79,6 +80,7 @@ static void on_tick(void) {
 
 int main(void) {
 	test_start("NOR from a timer interrupt");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	if (!die->can_program_in_erase_suspend) {
@@ -100,7 +102,7 @@ int main(void) {
 	timer_start(TICK_US, on_tick);
 	stopwatch_t start = stopwatch_get();
 	while (erase_status == NOR_STATUS_BUSY && stopwatch_elapsed_ms(start) < LIMIT_MS)
-		test_watchdog_serve();
+		port_keep_alive();
 	timer_stop();
 
 	printf("# %lu requests in %lu ms\n", requests, stopwatch_elapsed_ms(start));

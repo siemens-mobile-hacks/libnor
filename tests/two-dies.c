@@ -23,7 +23,7 @@ static uint32_t erase_both(void) {
 		is_done &= nor_erase_start(&flash_dies[i], &blocks[i]) == NOR_STATUS_DONE;
 	test_check("both erases start", is_done && is_erase_running(0) && is_erase_running(1));
 	while (is_erase_running(0) || is_erase_running(1)) {
-		test_watchdog_serve();
+		port_keep_alive();
 		for (uint32_t i = 0; i < DIE_COUNT; i++) {
 			nor_result_t result = nor_poll(&flash_dies[i], NOR_OPERATION_ERASE, nor_impl_get_time_us());
 			is_done &= result.status == NOR_STATUS_DONE || is_erase_running(i) || result.status == NOR_STATUS_INVALID;
@@ -65,7 +65,7 @@ int main(void) {
 	nor_die_t *first = &flash_dies[0];
 	test_check("first die still erases", is_erase_running(0));
 	while (nor_poll(first, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status == NOR_STATUS_BUSY)
-		test_watchdog_serve();
+		port_keep_alive();
 
 	test_category("Both dies erase");
 	uint32_t together_ms = erase_both();

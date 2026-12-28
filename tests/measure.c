@@ -23,7 +23,7 @@ static uint32_t now(void) {
 static nor_result_t wait(nor_die_t *die, nor_operation_type_t type) {
 	nor_result_t result;
 	do {
-		test_watchdog_serve();
+		port_keep_alive();
 		result = nor_poll(die, type, now());
 	} while (result.status == NOR_STATUS_BUSY);
 	return result;
@@ -58,7 +58,7 @@ static void measure_resume_interval(nor_die_t *die, uint32_t interval_us) {
 	nor_erase_start(die, &target);
 	nor_result_t result = nor_poll(die, NOR_OPERATION_ERASE, now());
 	while (result.status == NOR_STATUS_BUSY && stopwatch_elapsed_ms(start) < ERASE_LIMIT_MS) {
-		test_watchdog_serve();
+		port_keep_alive();
 		stopwatch_usleep(interval_us);
 		uint32_t suspend_us = suspend(die);
 		worst_suspend_us = MAX(worst_suspend_us, suspend_us);
@@ -80,6 +80,7 @@ static void measure_resume_interval(nor_die_t *die, uint32_t interval_us) {
 
 int main(void) {
 	test_start("NOR suspend timing");
+	port_enable_caches();
 	uint32_t count = flash_mount();
 	test_check("flash found", count != 0);
 	flash_fill(data, sizeof(data), 0x35);

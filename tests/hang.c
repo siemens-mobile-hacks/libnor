@@ -25,11 +25,11 @@ int main(void) {
 	nor_suspend_start(die, nor_impl_get_time_us());
 	while (nor_suspend_poll(die, nor_impl_get_time_us()) == NOR_STATUS_BUSY &&
 		stopwatch_elapsed_us(start) < LIMIT_FACTOR * die->erase_typical_us) {
-		test_watchdog_serve();
+		port_keep_alive();
 	}
 	nor_status_t status;
 	while ((status = nor_poll(die, NOR_OPERATION_ERASE, nor_impl_get_time_us()).status) == NOR_STATUS_BUSY)
-		test_watchdog_serve();
+		port_keep_alive();
 	test_eq_u32("erase that does not suspend times out", NOR_STATUS_TIMEOUT, status);
 	test_check("the timeout is not late", stopwatch_elapsed_us(start) < LIMIT_FACTOR * die->erase_typical_us);
 

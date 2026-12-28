@@ -38,17 +38,33 @@ static void start_program(uint32_t offset) {
 	is_started &= status == NOR_STATUS_DONE;
 }
 
-static void finish_program(uint32_t offset) {
-	nor_sync_read_stop(die, spare.offset, RECORD_SIZE);
+static nor_status_t wait_program(void) {
 	nor_status_t status;
 	while ((status = nor_poll(die, NOR_OPERATION_PROGRAM, nor_impl_get_time_us()).status) == NOR_STATUS_BUSY)
 		continue;
+	return status;
+}
+
+static void finish_program(uint32_t offset) {
+	nor_status_t status = wait_program();
 	test_eq_u32("program completes", NOR_STATUS_DONE, status);
 	test_eq_memory("programmed data", data, flash_get_pointer(die, offset), die->buffer_size);
 }
 
+/* The CFI only gives a rounded time, a real chip can need less than half of it. */
+static void measure_program(void) {
+	start_program(target.offset);
+	uint32_t start_us = die->operations[NOR_OPERATION_PROGRAM].run_start_us;
+	nor_status_t status = wait_program();
+	uint32_t program_us = nor_impl_get_time_us() - start_us;
+	test_eq_u32("measured program completes", NOR_STATUS_DONE, status);
+	printf("# program %lu us, CFI %lu us\n", program_us, die->program_typical_us);
+	die->program_typical_us = program_us;
+}
+
 int main(void) {
 	test_start("NOR choice between a wait and a suspend");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	if (!die->can_suspend_program || die->buffer_size == sizeof(uint16_t)) {
@@ -65,17 +81,21 @@ int main(void) {
 	test_eq_u32("prepare the read block", NOR_STATUS_DONE,
 		nor_sync_program(die, spare.offset, data, die->buffer_size).status);
 
+	measure_program();
+
 	test_category("Read in the middle of a program");
-	start_program(target.offset);
+	start_program(target.offset + die->buffer_size);
 	uint32_t suspend_us = read_at(program->typical_us / 2);
 	test_eq_u32("the program is suspended", NOR_OPERATION_SUSPENDED, program->state);
-	finish_program(target.offset);
+	nor_sync_read_stop(die, spare.offset, RECORD_SIZE);
+	finish_program(target.offset + die->buffer_size);
 
 	test_category("Read at the end of a program");
-	start_program(target.offset + die->buffer_size);
+	start_program(target.offset + 2 * die->buffer_size);
 	uint32_t wait_us = read_at(program->typical_us - NEAR_END_US);
 	test_eq_u32("the program is finished, not suspended", NOR_OPERATION_FINISHED, program->state);
-	finish_program(target.offset + die->buffer_size);
+	nor_sync_read_stop(die, spare.offset, RECORD_SIZE);
+	finish_program(target.offset + 2 * die->buffer_size);
 
 	test_check("every program started", is_started);
 	printf("# read after a suspend %lu us, after a wait %lu us\n", suspend_us, wait_us);

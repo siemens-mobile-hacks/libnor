@@ -4,11 +4,25 @@
 #include <string.h>
 #include <test.h>
 
+#include "port.h"
+
 #define EBU_FLASH_BASE			0xA0000000
 #define EBU_WINDOW_SIZE_LOG2	26
 #define EBU_WINDOW_SIZE			(1 << EBU_WINDOW_SIZE_LOG2)
 #define EBU_MASK0_SIZE_LOG2		27
 #define EBU_BUSAP_MAX_DELAYS	0xFFFFFFFF
+/* About 300 ns per access from the 26 MHz oscillator, the largest delays need 5 us. */
+#define EBU_BUSAP_FAST ( \
+	(2 << EBU_BUSAP_ADDRC_SHIFT) | \
+	(1 << EBU_BUSAP_CMDDELAY_SHIFT) | \
+	(4 << EBU_BUSAP_WAITRDC_SHIFT) | \
+	(4 << EBU_BUSAP_WAITWRC_SHIFT) | \
+	(1 << EBU_BUSAP_DATAC_SHIFT) | \
+	(2 << EBU_BUSAP_RDRECOVC_SHIFT) | \
+	(2 << EBU_BUSAP_WRRECOVC_SHIFT) | \
+	(2 << EBU_BUSAP_DTARDWR_SHIFT) | \
+	(2 << EBU_BUSAP_DTACS_SHIFT) \
+)
 #define EBU_MAX_WINDOWS			3
 
 static const uint8_t EBU_FLASH_CHIP_SELECTS[EBU_MAX_WINDOWS] = { 0, 2, 3 };
@@ -47,7 +61,11 @@ uint32_t flash_mount(void) {
 		ebu_mount(cs, address);
 		if (!nor_probe(&flash_dies[count], (volatile void *) address)) {
 			EBU_ADDRSEL(cs) = 0;
-		} else if (flash_is_next_window(count, address)) {
+			continue;
+		}
+		EBU_BUSCON(cs) &= ~EBU_BUSCON_CMULT;
+		EBU_BUSAP(cs) = EBU_BUSAP_FAST;
+		if (flash_is_next_window(count, address)) {
 			flash_mapped_sizes[count - 1] += EBU_WINDOW_SIZE;
 		} else {
 			flash_mapped_sizes[count++] = EBU_WINDOW_SIZE;
@@ -71,15 +89,16 @@ bool flash_is_blank(const nor_die_t *die, uint32_t offset, uint32_t size) {
 	return true;
 }
 
-bool flash_find_blank_blocks(const nor_die_t *die, uint32_t count, nor_block_t *first) {
+bool flash_find_blank_blocks_outside(const nor_die_t *die, uint32_t partition, uint32_t count, nor_block_t *first) {
 	uint32_t region_offset = 0;
 	for (uint32_t i = 0; i < die->region_count; i++) {
 		const nor_region_t *region = &die->regions[i];
 		uint32_t found = 0;
 		for (uint32_t block = region->block_count; block > 0 && region->block_count >= count; block--) {
 			uint32_t offset = region_offset + (block - 1) * region->block_size;
-			test_watchdog_serve();
-			found = flash_is_blank(die, offset, region->block_size) ? found + 1 : 0;
+			port_keep_alive();
+			bool is_free = offset / die->partition_size != partition && flash_is_blank(die, offset, region->block_size);
+			found = is_free ? found + 1 : 0;
 			bool is_same_partition = offset / die->partition_size ==
 				(offset + (count - 1) * region->block_size) / die->partition_size;
 			if (found >= count && is_same_partition) {
@@ -90,6 +109,10 @@ bool flash_find_blank_blocks(const nor_die_t *die, uint32_t count, nor_block_t *
 		region_offset += region->block_count * region->block_size;
 	}
 	return false;
+}
+
+bool flash_find_blank_blocks(const nor_die_t *die, uint32_t count, nor_block_t *first) {
+	return flash_find_blank_blocks_outside(die, die->size / die->partition_size, count, first);
 }
 
 void flash_fill(uint8_t *data, uint32_t size, uint32_t seed) {

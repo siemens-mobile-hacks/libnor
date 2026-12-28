@@ -32,7 +32,7 @@ static volatile uint32_t worst_lateness_us;
 
 static void on_tick(void) {
 	uint32_t lateness_us = timer_get_lateness_us();
-	test_watchdog_serve();
+	port_keep_alive();
 	worst_lateness_us = MAX(worst_lateness_us, lateness_us);
 	irqs++;
 	if (memcmp(flash_code, code_data, sizeof(FLASH_CODE)) != 0 || ((flash_function_t) flash_code)(irqs) != irqs + 1)
@@ -57,16 +57,13 @@ static void program_nested(__attribute__((unused)) uint32_t _sleep_us) {
 	programs++;
 }
 
-static void test_other_partition(uint32_t offset) {
+static void test_other_partition(uint32_t code_partition) {
 	nor_block_t target;
-	nor_get_block(die, offset, &target);
-	nor_get_block(die, target.offset + target.size, &nested);
-	bool is_blank = flash_is_blank(die, target.offset, target.size) &&
-		flash_is_blank(die, nested.offset, nested.size);
-	if (!test_check("two blocks of another partition are blank", is_blank))
-		return;
-
 	test_category("Partition without code");
+	if (!test_check("two blank blocks found", flash_find_blank_blocks_outside(die, code_partition, 2, &target)))
+		return;
+	nested = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
+
 	timer_start(PERIOD_US, on_tick);
 	port_masked_locks = 0;
 	nor_status_t unlock_status = nor_sync_set_lock(die, target.offset, target.size, false);
@@ -94,6 +91,7 @@ static void test_other_partition(uint32_t offset) {
 
 int main(void) {
 	test_start("NOR that holds running code");
+	port_enable_caches();
 	test_check("flash found", flash_mount() != 0);
 	die = &flash_dies[0];
 	if (!die->can_suspend_erase) {
@@ -132,7 +130,7 @@ int main(void) {
 	report("program and erase", 50, MAX_LATENESS_US);
 	test_check("interrupts ran during the erase", erase_irqs >= 50);
 	if (die->partition_size != die->size)
-		test_other_partition((target.offset + die->size - die->partition_size) % die->size);
+		test_other_partition(code.offset / die->partition_size);
 	test_check("no sleep under the lock", !port_has_lock_error && !port_is_locked);
 	test_eq_u32("clean the code block", NOR_STATUS_DONE, nor_sync_erase(die, &code).status);
 	return test_finish();

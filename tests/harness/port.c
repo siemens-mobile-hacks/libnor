@@ -1,10 +1,17 @@
 #include "port.h"
 
 #include <cpu.h>
+#include <mmu.h>
 #include <pmb887x.h>
 #include <stopwatch.h>
+#include <wdt.h>
 
 #include "timer.h"
+
+#define PORT_STEP_LIMIT_MS 60000
+#define PORT_RAM_BASE 0xB0000000
+#define PORT_RAM_SIZE 0x1000000
+#define PORT_ICACHE_ENABLE (1 << 12)
 
 bool port_is_locked;
 bool port_has_lock_error;
@@ -19,6 +26,20 @@ static bool port_irq_was_disabled;
 static port_hook_t port_sleep_hook;
 static nor_block_t port_code;
 
+void port_enable_caches(void) {
+	mmu_map_identity();
+	mmu_map(PORT_RAM_BASE, PORT_RAM_BASE, PORT_RAM_SIZE, MMU_WRITE_BACK);
+	mmu_enable();
+	uint32_t control;
+	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r" (control));
+	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0" : : "r" (control | PORT_ICACHE_ENABLE));
+}
+
+__nor_xip void port_keep_alive(void) {
+	wdt_set_max_execution_time(PORT_STEP_LIMIT_MS);
+	wdt_serve();
+}
+
 __nor_xip uint32_t nor_impl_get_time_us(void) {
 	return stopwatch_get() / NS_PER_US;
 }
@@ -32,6 +53,7 @@ __nor_xip void nor_impl_sleep_us(uint32_t us) {
 		hook(us);
 		port_sleep_hook = hook;
 	}
+	port_keep_alive();
 	stopwatch_usleep_wd(us);
 }
 

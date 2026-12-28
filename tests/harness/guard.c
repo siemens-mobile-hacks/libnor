@@ -4,9 +4,12 @@
 
 #define GUARD_FIRST_SECTION		0xA00
 #define GUARD_END_SECTION		0xB00
+#define GUARD_RAM_SECTION		0xB00
+#define GUARD_RAM_END_SECTION	0xB10
 #define GUARD_SECTION_COUNT		4096
 #define GUARD_SECTION_SHIFT		20
 #define GUARD_SECTION_FLAGS		0xC12
+#define GUARD_SECTION_CACHED	(1 << 3)
 #define GUARD_DOMAIN_CLIENT		1
 #define GUARD_MMU_ENABLE		(1 << 0)
 
@@ -31,7 +34,9 @@ void guard_enter(uintptr_t address) {
 	uint32_t open_section = address >> GUARD_SECTION_SHIFT;
 	for (uint32_t section = 0; section < GUARD_SECTION_COUNT; section++) {
 		bool is_closed = section >= GUARD_FIRST_SECTION && section < GUARD_END_SECTION && section != open_section;
-		guard_table[section] = is_closed ? 0 : (section << GUARD_SECTION_SHIFT) | GUARD_SECTION_FLAGS;
+		bool is_ram = section >= GUARD_RAM_SECTION && section < GUARD_RAM_END_SECTION;
+		uint32_t flags = GUARD_SECTION_FLAGS | (is_ram ? GUARD_SECTION_CACHED : 0);
+		guard_table[section] = is_closed ? 0 : (section << GUARD_SECTION_SHIFT) | flags;
 	}
 	guard_set_mmu(true);
 }

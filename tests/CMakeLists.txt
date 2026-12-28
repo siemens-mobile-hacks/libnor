@@ -14,8 +14,8 @@ target_compile_options(nor PRIVATE -Os -Wall -Wextra -Werror)
 target_compile_definitions(nor PUBLIC NOR_CONFIG_FILE="nor-config.h")
 target_include_directories(nor PUBLIC harness)
 
-add_library(harness OBJECT harness/flash.c harness/port.c harness/timer.c)
-target_include_directories(harness PUBLIC harness)
+add_library(harness OBJECT harness/flash.c harness/port.c harness/timer.c ${BSP_PATH}/examples/bench_common/mmu.c)
+target_include_directories(harness PUBLIC harness ${BSP_PATH}/examples/bench_common)
 target_link_libraries(harness PUBLIC libnor::nor test_support)
 target_compile_options(harness PRIVATE -Os -Wall -Wextra -Werror)
 
