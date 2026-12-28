@@ -90,9 +90,9 @@ int main(void) {
 	spare = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
 	scratch = (nor_block_t) { .offset = target.offset + 2 * target.size, .size = target.size };
 	flash_fill(data, sizeof(data), 0x35);
-	nor_sync_set_lock(die, &target, false);
-	nor_sync_set_lock(die, &spare, false);
-	nor_sync_set_lock(die, &scratch, false);
+	nor_sync_set_lock(die, target.offset, target.size, false);
+	nor_sync_set_lock(die, spare.offset, spare.size, false);
+	nor_sync_set_lock(die, scratch.offset, scratch.size, false);
 	nor_sync_program(die, target.offset, data, die->buffer_size);
 	nor_sync_program(die, spare.offset, data, die->buffer_size);
 

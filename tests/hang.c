@@ -16,7 +16,7 @@ int main(void) {
 	nor_block_t block;
 	if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &block)))
 		return test_finish();
-	nor_sync_set_lock(die, &block, false);
+	nor_sync_set_lock(die, block.offset, block.size, false);
 	die->erase_timeout_us = 2 * die->erase_typical_us;
 
 	stopwatch_t start = stopwatch_get();

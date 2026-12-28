@@ -181,15 +181,40 @@ __nor_xip nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block) 
 	return result;
 }
 
-__nor_xip nor_status_t nor_sync_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked) {
-	nor_block_t target = *block;
+__nor_xip static nor_status_t sync_set_lock(
+	nor_die_t *die,
+	nor_space_t space,
+	uint32_t offset,
+	uint32_t size,
+	bool is_locked
+) {
+	bool is_efa = space == NOR_SPACE_EFA;
+	uint32_t space_size = is_efa ? die->efa_size : die->size;
+	if (offset > space_size || size > space_size - offset)
+		return NOR_STATUS_INVALID;
+
 	bool mask_irq = nor_impl_is_code(die, 0, die->size);
-	nor_status_t status;
-	nor_impl_lock(die, mask_irq);
-	while ((status = nor_set_lock(die, &target, is_locked)) == NOR_STATUS_BUSY)
-		sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
-	nor_impl_unlock(die, mask_irq);
+	uint32_t end = offset + size;
+	nor_status_t status = NOR_STATUS_DONE;
+	nor_block_t block;
+	while (offset < end && status == NOR_STATUS_DONE) {
+		if (!(is_efa ? nor_efa_get_block(die, offset, &block) : nor_get_block(die, offset, &block)))
+			return NOR_STATUS_INVALID;
+		nor_impl_lock(die, mask_irq);
+		while ((status = nor_set_lock(die, &block, is_locked)) == NOR_STATUS_BUSY)
+			sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
+		nor_impl_unlock(die, mask_irq);
+		offset = block.offset + block.size;
+	}
 	return status;
+}
+
+__nor_xip nor_status_t nor_sync_set_lock(nor_die_t *die, uint32_t offset, uint32_t size, bool is_locked) {
+	return sync_set_lock(die, NOR_SPACE_ARRAY, offset, size, is_locked);
+}
+
+__nor_xip nor_status_t nor_sync_efa_set_lock(nor_die_t *die, uint32_t offset, uint32_t size, bool is_locked) {
+	return sync_set_lock(die, NOR_SPACE_EFA, offset, size, is_locked);
 }
 
 __nor_xip nor_status_t nor_sync_get_lock(nor_die_t *die, const nor_block_t *block, bool *is_locked) {

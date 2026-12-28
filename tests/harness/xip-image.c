@@ -24,7 +24,7 @@ int main(void) {
 	if (!test_check("place for the image is blank", is_free))
 		return test_finish();
 
-	nor_sync_set_lock(die, &code, false);
+	nor_sync_set_lock(die, code.offset, code.size, false);
 	test_eq_u32("write the image", NOR_STATUS_DONE, nor_sync_program(die, offset, _nor_loadaddr, size).status);
 	if (test_eq_memory("image", _nor_loadaddr, _nor_start, size))
 		((xip_image_entry_t) _nor_start)(&code);

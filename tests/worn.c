@@ -15,7 +15,7 @@ static nor_die_t *die;
 
 static nor_status_t erase(uint32_t offset, nor_block_t *block) {
 	nor_get_block(die, offset, block);
-	nor_sync_set_lock(die, block, false);
+	nor_sync_set_lock(die, block->offset, block->size, false);
 	return nor_sync_erase(die, block).status;
 }
 

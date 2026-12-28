@@ -68,15 +68,15 @@ static void test_other_partition(uint32_t offset) {
 
 	test_category("Partition without code");
 	timer_start(PERIOD_US, on_tick);
-	nor_status_t unlock_status = nor_sync_set_lock(die, &target, false);
-	nor_status_t nested_unlock_status = nor_sync_set_lock(die, &nested, false);
+	nor_status_t unlock_status = nor_sync_set_lock(die, target.offset, target.size, false);
+	nor_status_t nested_unlock_status = nor_sync_set_lock(die, nested.offset, nested.size, false);
 	port_sleeps = 0;
 	port_set_sleep_hook(program_nested);
 	nor_status_t erase_status = nor_sync_erase(die, &target).status;
 	port_set_sleep_hook(NULL);
 	timer_stop();
-	test_eq_u32("unlock", flash_get_unlock_status(die), unlock_status);
-	test_eq_u32("unlock the programmed block", flash_get_unlock_status(die), nested_unlock_status);
+	test_eq_u32("unlock", NOR_STATUS_DONE, unlock_status);
+	test_eq_u32("unlock the programmed block", NOR_STATUS_DONE, nested_unlock_status);
 	test_eq_u32("erase completes", NOR_STATUS_DONE, erase_status);
 	test_check("the caller slept", port_sleeps > 1);
 	test_check("programs ran during the erase", programs > 1);
@@ -102,14 +102,14 @@ int main(void) {
 	flash_fill(data, sizeof(data), 0x35);
 	memcpy(code_data, data, sizeof(code_data));
 	memcpy(code_data, FLASH_CODE, sizeof(FLASH_CODE));
-	nor_sync_set_lock(die, &code, false);
+	nor_sync_set_lock(die, code.offset, code.size, false);
 	test_eq_u32("write the code", NOR_STATUS_DONE,
 		nor_sync_program(die, code.offset, code_data, die->buffer_size * 8).status);
 	flash_code = flash_get_pointer(die, code.offset);
 	stopwatch_t start = stopwatch_get();
 	timer_start(PERIOD_US, on_tick);
 
-	test_eq_u32("unlock", flash_get_unlock_status(die), nor_sync_set_lock(die, &target, false));
+	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(die, target.offset, target.size, false));
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS; i++) {
 		nor_result_t result = nor_sync_program(die, target.offset + i * die->program_unit * 2, data, die->program_unit * 2);
 		if (result.status != NOR_STATUS_DONE)

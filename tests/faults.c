@@ -111,7 +111,7 @@ static void test_bad_block(void) {
 	nor_block_t bad;
 	nor_get_block(die, BAD_BLOCK_OFFSET, &bad);
 	test_category("Bad block");
-	nor_sync_set_lock(die, &bad, false);
+	nor_sync_set_lock(die, bad.offset, bad.size, false);
 	for (uint32_t i = 0; i < 2; i++) {
 		count_erase();
 		nor_result_t result = nor_sync_erase(die, &bad);
@@ -134,8 +134,8 @@ int main(void) {
 		if (!test_check("two blank blocks found", flash_find_blank_blocks(die, 2, &target)))
 			continue;
 		other = (nor_block_t) { .offset = target.offset + target.size, .size = target.size };
-		nor_sync_set_lock(die, &target, false);
-		nor_sync_set_lock(die, &other, false);
+		nor_sync_set_lock(die, target.offset, target.size, false);
+		nor_sync_set_lock(die, other.offset, other.size, false);
 		flash_fill(data, sizeof(data), 0x35);
 		test_programs();
 		test_erases();

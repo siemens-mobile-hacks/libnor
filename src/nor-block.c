@@ -90,10 +90,6 @@ __nor_xip nor_result_t nor_block_write(nor_die_t *die, const nor_block_t *block,
 	if (block_find_difference(die, block, 0, data, block->size) == block->size)
 		return result;
 
-	result.status = nor_sync_set_lock(die, block, false);
-	if (result.status != NOR_STATUS_DONE && result.status != NOR_STATUS_UNSUPPORTED)
-		return result;
-
 	bool needs_erase = block_needs_erase(die, block, data);
 	if (!needs_erase) {
 		result = block_program(die, block, data);

@@ -310,7 +310,7 @@ __nor_xip nor_status_t nor_otp_read(const nor_die_t *die, uint32_t offset, void 
 
 __nor_xip nor_status_t nor_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked) {
 	if (!die->can_lock)
-		return NOR_STATUS_UNSUPPORTED;
+		return is_locked ? NOR_STATUS_UNSUPPORTED : NOR_STATUS_DONE;
 	if (!nor_is_idle(die))
 		return NOR_STATUS_BUSY;
 	die->driver->set_lock(die, block, is_locked);

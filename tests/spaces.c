@@ -55,6 +55,11 @@ static void test_efa(nor_die_t *die) {
 	}
 	test_eq_u32("half a word is refused", NOR_STATUS_INVALID, nor_sync_efa_program(die, 0, data, 1).status);
 	flash_fill(data, block.size, 0);
+	test_eq_u32("lock past the end is refused", NOR_STATUS_INVALID,
+		nor_sync_efa_set_lock(die, 0, die->efa_size + 1, false));
+	test_eq_u32("lock", NOR_STATUS_DONE, nor_sync_efa_set_lock(die, 0, block.size, true));
+	test_eq_u32("write to a locked block is refused", NOR_STATUS_LOCKED, nor_block_write(die, &block, data).status);
+	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_efa_set_lock(die, 0, block.size, false));
 	write_efa(die, &block, "write to a blank block");
 	flash_fill(data, block.size, 0x5A);
 	write_efa(die, &block, "rewrite with an erase");

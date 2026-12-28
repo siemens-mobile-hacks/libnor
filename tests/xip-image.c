@@ -133,11 +133,13 @@ void xip_image_run(const nor_block_t *code) {
 	nor_die_t *die = &flash_dies[0];
 	nor_block_t target = { .offset = code->offset + code->size, .size = code->size };
 	port_set_code(code);
-	test_eq_u32("block description in the NOR", flash_get_unlock_status(die), nor_sync_set_lock(die, &NOR_BLOCK, false));
+	bool is_locked;
+	test_eq_u32("block description in the NOR", die->can_lock ? NOR_STATUS_DONE : NOR_STATUS_UNSUPPORTED,
+		nor_sync_get_lock(die, &NOR_BLOCK, &is_locked));
 
 	flash_fill(data, sizeof(data), 0x35);
 	uint32_t size = die->buffer_size * 2;
-	test_eq_u32("unlock", flash_get_unlock_status(die), nor_sync_set_lock(die, &target, false));
+	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(die, target.offset, target.size, false));
 	uint32_t max_program_lateness_us = MAX_LATENESS_US;
 	if (!die->can_suspend_program)
 		max_program_lateness_us += 4 * die->program_typical_us;

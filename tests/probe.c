@@ -126,7 +126,8 @@ static void test_boot_sectors(
 	test_eq_memory("regions", expected, die.regions, 2 * sizeof(expected[0]));
 	test_eq_u32("partition size", 4 * MIB, die.partition_size);
 	nor_block_t block = { .offset = 0, .size = expected[0].block_size };
-	test_eq_u32("other lock schemes are unsupported", NOR_STATUS_UNSUPPORTED, nor_set_lock(&die, &block, false));
+	test_eq_u32("other lock schemes are unsupported", NOR_STATUS_UNSUPPORTED, nor_set_lock(&die, &block, true));
+	test_eq_u32("unlock has nothing to do", NOR_STATUS_DONE, nor_set_lock(&die, &block, false));
 
 	test_eq_u32("OTP program starts", NOR_STATUS_DONE, nor_otp_program_start(&die, 0x110, "\x34\x12", 2));
 	test_eq_u32("status is not read at once", NOR_STATUS_BUSY, nor_poll(&die, NOR_OPERATION_PROGRAM, 0).status);

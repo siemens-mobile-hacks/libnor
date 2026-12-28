@@ -42,7 +42,13 @@ bool nor_impl_wait_irq(uint32_t us);
 nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_program(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block);
-nor_status_t nor_sync_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked);
+
+/*
+ * Only these functions change the protection of blocks. They cover every block that the range touches and stop at the
+ * first error. Many dies lock all blocks at power-on and after a hardware reset.
+ */
+nor_status_t nor_sync_set_lock(nor_die_t *die, uint32_t offset, uint32_t size, bool is_locked);
+nor_status_t nor_sync_efa_set_lock(nor_die_t *die, uint32_t offset, uint32_t size, bool is_locked);
 nor_status_t nor_sync_get_lock(nor_die_t *die, const nor_block_t *block, bool *is_locked);
 
 nor_status_t nor_sync_efa_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);

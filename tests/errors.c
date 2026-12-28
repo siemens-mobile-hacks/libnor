@@ -37,9 +37,9 @@ static void test_locked(nor_die_t *die, const nor_block_t *block) {
 		test_eq_u32("program", NOR_STATUS_DONE, program(die, block->offset, data).status);
 		return;
 	}
-	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(die, block, false));
+	test_eq_u32("unlock", NOR_STATUS_DONE, nor_sync_set_lock(die, block->offset, block->size, false));
 	test_eq_u32("program", NOR_STATUS_DONE, program(die, block->offset, data).status);
-	test_eq_u32("lock", NOR_STATUS_DONE, nor_sync_set_lock(die, block, true));
+	test_eq_u32("lock", NOR_STATUS_DONE, nor_sync_set_lock(die, block->offset, block->size, true));
 	nor_get_lock(die, block, &is_locked);
 	test_check("block reads as locked", is_locked);
 	nor_result_t result = program(die, block->offset + size, data);
@@ -48,7 +48,7 @@ static void test_locked(nor_die_t *die, const nor_block_t *block) {
 	test_eq_u32("erase is refused", NOR_STATUS_LOCKED, nor_sync_erase(die, block).status);
 	test_eq_memory("data is kept", data, flash, size);
 	test_check("the rest is blank", flash_is_blank(die, block->offset + size, block->size - size));
-	test_eq_u32("unlock again", NOR_STATUS_DONE, nor_sync_set_lock(die, block, false));
+	test_eq_u32("unlock again", NOR_STATUS_DONE, nor_sync_set_lock(die, block->offset, block->size, false));
 	test_eq_u32("program after the error", NOR_STATUS_DONE, program(die, block->offset + size, data).status);
 	test_eq_memory("data after the error", data, flash + size, size);
 }
@@ -60,7 +60,10 @@ static void test_unsupported_lock(nor_die_t *die, const nor_block_t *block) {
 	flash_fill(image, block->size, 0x11);
 	bool can_lock = die->can_lock;
 	die->can_lock = false;
-	test_eq_u32("unlock is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_set_lock(die, block, false));
+	test_eq_u32("unlock has nothing to do", NOR_STATUS_DONE,
+		nor_sync_set_lock(die, block->offset, block->size, false));
+	test_eq_u32("lock is unsupported", NOR_STATUS_UNSUPPORTED,
+		nor_sync_set_lock(die, block->offset, block->size, true));
 	test_eq_u32("lock state is unsupported", NOR_STATUS_UNSUPPORTED, nor_sync_get_lock(die, block, &is_locked));
 	test_eq_u32("block is written all the same", NOR_STATUS_DONE, nor_block_write(die, block, image).status);
 	test_eq_memory("block content", image, flash_get_pointer(die, block->offset), block->size);

@@ -48,7 +48,7 @@ int main(void) {
 		uint32_t size = die->buffer_size;
 		if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &blocks[i])))
 			return test_finish();
-		nor_sync_set_lock(die, &blocks[i], false);
+		nor_sync_set_lock(die, blocks[i].offset, blocks[i].size, false);
 		stopwatch_t start = stopwatch_get();
 		test_eq_u32("erase alone", NOR_STATUS_DONE, nor_sync_erase(die, &blocks[i]).status);
 		separate_ms += stopwatch_elapsed_ms(start);

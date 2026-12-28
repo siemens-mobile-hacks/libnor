@@ -70,7 +70,7 @@ static void test_access(nor_die_t *die, uint32_t offset, nor_status_t expected_s
 	test_category("Other operations");
 	if (!test_check("blank block found", flash_find_blank_blocks(die, 1, &erased)))
 		return;
-	nor_sync_set_lock(die, &erased, false);
+	nor_sync_set_lock(die, erased.offset, erased.size, false);
 	nor_erase_start(die, &erased);
 	nor_suspend_start(die, nor_impl_get_time_us());
 	while (nor_suspend_poll(die, nor_impl_get_time_us()) == NOR_STATUS_BUSY)

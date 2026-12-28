@@ -203,7 +203,10 @@ nor_access_t nor_get_access(
 );
 nor_access_t nor_get_read_access(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t now_us);
 
-/* NOR_STATUS_UNSUPPORTED means that libnor does not know the lock commands of the die. */
+/*
+ * NOR_STATUS_UNSUPPORTED means that libnor does not know the lock commands of the die. An unlock then does nothing and
+ * returns NOR_STATUS_DONE.
+ */
 nor_status_t nor_set_lock(nor_die_t *die, const nor_block_t *block, bool is_locked);
 nor_status_t nor_get_lock(const nor_die_t *die, const nor_block_t *block, bool *is_locked);
 

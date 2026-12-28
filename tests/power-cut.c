@@ -25,6 +25,7 @@ static void fill_image(uint8_t *image, const nor_die_t *die, uint32_t size, uint
 
 static bool write_block(nor_die_t *die, const nor_block_t *block, const uint8_t *image) {
 	for (uint32_t i = 0; i < MAX_ATTEMPTS; i++) {
+		nor_sync_set_lock(die, block->offset, block->size, false);
 		if (nor_block_write(die, block, image).status == NOR_STATUS_DONE)
 			return memcmp(flash_get_pointer(die, block->offset), image, block->size) == 0;
 		failures++;

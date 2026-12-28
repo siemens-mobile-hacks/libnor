@@ -24,6 +24,11 @@ bool flash_init(volatile void *base) {
 	return nor_probe(&die, base);
 }
 
+/* Call this once at start. It unlocks only your data. */
+bool flash_unlock_data(void) {
+	return nor_sync_set_lock(&die, DATA_OFFSET, DATA_SIZE, false) == NOR_STATUS_DONE;
+}
+
 /* data has the size of the block. The block is erased only if this is necessary. */
 bool flash_write_block(uint32_t offset, const uint8_t *data) {
 	nor_block_t block;
@@ -32,17 +37,13 @@ bool flash_write_block(uint32_t offset, const uint8_t *data) {
 
 /* The target must be blank. */
 bool flash_append(uint32_t offset, const void *data, uint32_t size) {
-	nor_block_t block;
-	if (!nor_get_block(&die, offset, &block))
-		return false;
-	nor_status_t status = nor_sync_set_lock(&die, &block, false);
-	if (status != NOR_STATUS_DONE && status != NOR_STATUS_UNSUPPORTED)
-		return false;
 	return nor_sync_program(&die, offset, data, size).status == NOR_STATUS_DONE;
 }
 ```
 
-Many Intel flashes lock all blocks at power-on, thus `flash_append()` unlocks the block first.
+Many flashes lock all blocks at power-on and after a hardware reset.
+Program and erase functions do not change the locks. They return `NOR_STATUS_LOCKED` for a locked block.
+For data that changes rarely, unlock the block before a write and lock it again after the write.
 
 Use `nor_sync_read()` if another thread can write to the flash at the same time.
 A direct memory read from a busy partition returns the status of the flash, not the data.
@@ -151,15 +152,21 @@ If the flash cannot suspend the operation, the interrupt waits until the end.
 
 This works only on a single-core CPU.
 
+## Several chips
+
+- Use one `nor_die_t` for each die. Give each die its own mutex through `die.context`. While one die erases, you can use the others.
+- If two chip selects show the two halves of one die, map them to adjacent addresses. Use one `nor_die_t`.
+
 ## API
 
 `nor-block.h` and `nor-sync.h` wait for the result. Do not call them from an interrupt handler.
 
 | Function | What it does |
 |---|---|
-| `nor_block_write()` | Unlocks, erases, programs and verifies a block |
+| `nor_block_write()` | Erases, programs and verifies a block. Skips all steps that are not necessary. |
 | `nor_sync_read()`, `nor_sync_program()`, `nor_sync_erase()` | Read, program or erase the flash |
-| `nor_sync_set_lock()`, `nor_sync_get_lock()` | Set or read the lock of a block |
+| `nor_sync_set_lock()`, `nor_sync_efa_set_lock()` | Lock or unlock all blocks in a range |
+| `nor_sync_get_lock()` | Reads the lock of a block |
 | `nor_sync_efa_read()`, `nor_sync_efa_program()` | Access the EFA, a small second array of some Intel and ST flashes |
 | `nor_sync_otp_read()`, `nor_sync_otp_program()` | Access the OTP. You cannot erase it. |
 
@@ -193,7 +200,8 @@ void flash_on_timer(void) {
 | `nor_poll()` | Continues an operation and returns its result one time |
 | `nor_get_access()`, `nor_get_read_access()` | Tell if a program, erase or read is possible now |
 | `nor_suspend_start()`, `nor_suspend_poll()`, `nor_resume()` | Suspend and continue an operation |
-| `nor_set_lock()`, `nor_get_lock()`, `nor_efa_read()`, `nor_otp_read()` | Same as the `nor_sync_*()` functions, but return `NOR_STATUS_BUSY` during an operation |
+| `nor_set_lock()`, `nor_get_lock()` | Set or read the lock of one block. Return `NOR_STATUS_BUSY` during an operation. |
+| `nor_efa_read()`, `nor_otp_read()` | Read the EFA or the OTP. Return `NOR_STATUS_BUSY` during an operation. |
 | `nor_dump_cfi()` | Copies the ID and CFI words |
 
 Calls for one die must not overlap. [src/nor.h](src/nor.h) and [src/nor-sync.h](src/nor-sync.h) contain the exact rules and all status codes.

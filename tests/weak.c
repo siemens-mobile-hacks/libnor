@@ -42,7 +42,7 @@ int main(void) {
 	for (uint32_t offset = 0; offset < die->size; offset += block.size) {
 		test_watchdog_serve();
 		nor_get_block(die, offset, &block);
-		nor_sync_set_lock(die, &block, false);
+		nor_sync_set_lock(die, block.offset, block.size, false);
 		is_failed &= program(block.offset) == NOR_STATUS_PROGRAM_FAILED;
 		if (index < RECOVERED_BLOCKS)
 			test_weak_block(&block, index);
