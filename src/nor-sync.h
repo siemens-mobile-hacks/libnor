@@ -40,8 +40,20 @@ void nor_impl_unlock(nor_die_t *die, bool mask_irq);
 bool nor_impl_wait_irq(uint32_t us);
 
 nor_status_t nor_sync_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
-nor_result_t nor_sync_program(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block);
+
+/*
+ * Programs any range the die can take and chooses the commands. On dies with append_size it splits the range at units
+ * and changes data in place word by word, unchanged words are skipped. NOR_STATUS_INVALID and NOR_STATUS_REGION_REWRITE
+ * mean that a unit cannot take its data, see nor_program_start(). The parts before the offset of the result are done.
+ */
+nor_result_t nor_sync_program(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
+
+/*
+ * NOR_STATUS_DONE means that the block is completely erased, NOR_STATUS_NOT_BLANK that it needs an erase. With code in
+ * the die the interrupts stay masked for the whole check, about 3 ms.
+ */
+nor_result_t nor_sync_blank_check(nor_die_t *die, const nor_block_t *block);
 
 /*
  * Only these functions change the protection of blocks. They cover every block that the range touches and stop at the

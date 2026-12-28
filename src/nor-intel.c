@@ -41,6 +41,7 @@ enum intel_command_t {
 	INTEL_READ_ID = 0x90,
 	INTEL_READ_EFA = 0x94,
 	INTEL_SUSPEND = 0xB0,
+	INTEL_BLANK_CHECK_SETUP = 0xBC,
 	INTEL_OTP_PROGRAM = 0xC0,
 	INTEL_CONFIRM = 0xD0,
 	INTEL_RESUME = 0xD0,
@@ -146,6 +147,7 @@ __nor_xip static void intel_read_features(nor_die_t *die, uint32_t primary_table
 	if (die->command_set == NOR_COMMAND_SET_INTEL_M18) {
 		die->program_unit = die->buffer_size;
 		die->append_size = INTEL_M18_APPEND_SIZE;
+		die->can_check_blank = true;
 	}
 
 	uint32_t cursor = primary_table + INTEL_PRIMARY_PROTECTION_FIELDS;
@@ -216,6 +218,12 @@ __nor_xip static bool intel_is_locked(const nor_die_t *die, const nor_block_t *b
 __nor_xip static void intel_erase_start(const nor_die_t *die, const nor_block_t *block) {
 	nor_write_word(die, block->offset, INTEL_CLEAR_STATUS);
 	nor_write_word(die, block->offset, block->is_efa ? INTEL_EFA_ERASE_SETUP : INTEL_ERASE_SETUP);
+	nor_write_word(die, block->offset, INTEL_CONFIRM);
+}
+
+__nor_xip static void intel_blank_check_start(const nor_die_t *die, const nor_block_t *block) {
+	nor_write_word(die, block->offset, INTEL_CLEAR_STATUS);
+	nor_write_word(die, block->offset, INTEL_BLANK_CHECK_SETUP);
 	nor_write_word(die, block->offset, INTEL_CONFIRM);
 }
 
@@ -335,7 +343,8 @@ __nor_xip static nor_status_t intel_get_status(
 		return NOR_STATUS_SUSPENDED;
 	}
 	intel_reset(die, operation->status_offset);
-	return intel_decode_status(status);
+	nor_status_t result = intel_decode_status(status);
+	return operation->is_blank_check && result == NOR_STATUS_ERASE_FAILED ? NOR_STATUS_NOT_BLANK : result;
 }
 
 __nor_xip static void intel_suspend(const nor_die_t *die, const nor_operation_t *operation) {
@@ -364,6 +373,7 @@ __nor_xip_data const nor_driver_t nor_intel_driver = {
 	.program_fill = intel_program_fill,
 	.program_abort = intel_program_abort,
 	.erase_start = intel_erase_start,
+	.blank_check_start = intel_blank_check_start,
 	.get_status = intel_get_status,
 	.suspend = intel_suspend,
 	.resume = intel_resume,

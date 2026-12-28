@@ -145,6 +145,7 @@ struct nor_operation_t {
 	uint32_t typical_us;
 	bool is_timed;
 	bool is_resumed;
+	bool is_blank_check;
 	uint32_t resume_us;
 	uint32_t run_start_us;
 	uint32_t active_us;
@@ -175,6 +176,7 @@ struct nor_die_t {
 	nor_otp_region_t otp_regions[NOR_MAX_OTP_REGIONS];
 
 	bool can_lock;
+	bool can_check_blank;
 	bool can_suspend_erase;
 	bool can_suspend_program;
 	bool can_program_in_erase_suspend;
@@ -228,12 +230,19 @@ nor_status_t nor_get_lock(const nor_die_t *die, const nor_block_t *block, bool *
  * One program operation covers at most nor_get_program_size() bytes. data is not used after the call and must not lie
  * in the partition that is programmed.
  *
- * With program_unit above 1 a program covers a whole unit, once between erases. With append_size it may instead cover
- * bytes inside one part of append_size bytes, any number of times until the erase: only even parts are allowed, odd ones
- * stay blank. A unit is used in one of the two ways, not in both.
+ * With program_unit above 1 the data decides how a unit is used until the erase. Data only in even parts of append_size
+ * bytes, with odd parts blank or 0xFF, may start anywhere and leaves the unit open for more of the same. Other data must
+ * start at the start of the unit, and no program of this unit may follow.
  */
 nor_status_t nor_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block);
+
+/*
+ * The die checks that a block of the main array is completely erased, a block after an interrupted erase can read as
+ * blank and still fail. It runs like an erase: nor_poll() returns NOR_STATUS_DONE or NOR_STATUS_NOT_BLANK.
+ * It cannot be suspended and keeps the whole die busy. NOR_STATUS_UNSUPPORTED means that the die has no such command.
+ */
+nor_status_t nor_blank_check_start(nor_die_t *die, const nor_block_t *block);
 
 /* The EFA is a small separate array of some dies, efa_size is 0 without it. A program covers one 16-bit word. */
 bool nor_efa_get_block(const nor_die_t *die, uint32_t offset, nor_block_t *block);

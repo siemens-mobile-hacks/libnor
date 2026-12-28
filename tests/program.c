@@ -59,7 +59,8 @@ static void test_append(nor_die_t *die, const nor_block_t *block) {
 	test_eq_u32("range across parts is refused", NOR_STATUS_INVALID, append(die, offset + part - 2, source, 4));
 	test_eq_memory("only the parts changed", expected, flash, unit);
 	test_eq_u32("whole unit after an append", NOR_STATUS_REGION_REWRITE, append(die, offset, source, unit));
-	test_eq_u32("append to a whole unit", NOR_STATUS_REGION_REWRITE, append(die, block->offset + unit, source, 2));
+	test_eq_u32("append to a whole unit", NOR_STATUS_REGION_REWRITE, append(die, block->offset + unit, "\0\0", 2));
+	test_eq_u32("same data in a whole unit", NOR_STATUS_DONE, append(die, block->offset + unit, source, 2));
 	test_eq_memory("the unit is kept", expected, flash, unit);
 	test_eq_memory("the whole unit is kept", source, flash_get_pointer(die, block->offset + unit), unit);
 }
@@ -67,14 +68,59 @@ static void test_append(nor_die_t *die, const nor_block_t *block) {
 static void test_units(nor_die_t *die, const nor_block_t *block) {
 	uint32_t unit = die->program_unit;
 	test_category("Program units");
-	test_eq_u32("part of a unit is refused", NOR_STATUS_INVALID,
-		nor_sync_program(die, block->offset, source, unit / 2).status);
+	test_eq_u32("range past the die is refused", NOR_STATUS_INVALID,
+		nor_sync_program(die, die->size - unit, source, 2 * unit).status);
+	test_eq_u32("data in the middle of a unit is refused", NOR_STATUS_INVALID,
+		nor_sync_program(die, block->offset + unit / 2, source, unit / 2).status);
 	test_eq_u32("two units are programmed", NOR_STATUS_DONE,
 		nor_sync_program(die, block->offset + unit, source, 2 * unit).status);
 	const uint8_t *flash = flash_get_pointer(die, block->offset);
 	test_eq_memory("two units", source, flash + unit, 2 * unit);
 	test_check("neighbour units are blank",
 		flash_is_blank(die, block->offset, unit) && flash_is_blank(die, block->offset + 3 * unit, unit));
+}
+
+static void fill_even_parts(uint8_t *bytes, uint32_t size, uint32_t part) {
+	memset(bytes, 0xFF, size);
+	for (uint32_t i = 0; i < size; i += 2 * part)
+		memcpy(bytes + i, source + i, part);
+}
+
+/* sieffs writes the end of a file and its state words like this. */
+static void test_parts(nor_die_t *die, const nor_block_t *block) {
+	static uint8_t parts[MAX_CHUNK];
+	uint32_t part = die->append_size;
+	uint32_t unit = die->program_unit;
+	uint32_t offset = block->offset + 8 * unit;
+	const uint8_t *flash = flash_get_pointer(die, offset);
+	uint32_t start = unit / 2 + part / 2;
+
+	test_category("Several parts in one program");
+	fill_even_parts(parts, sizeof(parts), part);
+	memset(expected, 0xFF, 2 * unit);
+	memcpy(expected + start, parts + part / 2, unit - part);
+	test_eq_u32("parts across two units", NOR_STATUS_DONE,
+		append(die, offset + start, parts + part / 2, unit - part));
+	test_eq_memory("both units", expected, flash, 2 * unit);
+
+	memcpy(expected, "\xFC\xFF\xFF\xFF", 4);
+	test_eq_u32("state", NOR_STATUS_DONE, append(die, offset, "\xFC\xFF\xFF\xFF", 4));
+	memcpy(expected, "\xFC\xFF\xFF\xFF\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B\x0C", 16);
+	test_eq_u32("record over the state", NOR_STATUS_DONE, append(die, offset, expected, 4 * part));
+	expected[0] = 0xF0;
+	test_eq_u32("next state", NOR_STATUS_DONE, append(die, offset, "\xF0\xFF\xFF\xFF", 4));
+	test_eq_memory("record with the last state", expected, flash, 2 * unit);
+
+	test_category("Unit with a blank end");
+	offset += 2 * unit;
+	flash += 2 * unit;
+	uint32_t size = unit - 3 * part;
+	memset(expected, 0xFF, unit);
+	memcpy(expected, source, size);
+	test_eq_u32("start of a unit", NOR_STATUS_DONE, append(die, offset, source, size));
+	test_eq_memory("the end is blank", expected, flash, unit);
+	test_eq_u32("the end is refused", NOR_STATUS_REGION_REWRITE, append(die, offset + unit - 2 * part, "\0\0", 2));
+	test_eq_memory("the end is still blank", expected, flash, unit);
 }
 
 int main(void) {
@@ -93,6 +139,7 @@ int main(void) {
 		} else {
 			test_units(die, &block);
 			test_append(die, &block);
+			test_parts(die, &block);
 		}
 		test_eq_u32("erase", NOR_STATUS_DONE, nor_sync_erase(die, &block).status);
 		test_check("block is blank", flash_is_blank(die, block.offset, block.size));

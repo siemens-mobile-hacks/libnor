@@ -165,6 +165,7 @@ This works only on a single-core CPU.
 |---|---|
 | `nor_block_write()` | Erases, programs and verifies a block. Skips all steps that are not necessary. |
 | `nor_sync_read()`, `nor_sync_program()`, `nor_sync_erase()` | Read, program or erase the flash |
+| `nor_sync_blank_check()` | Lets the flash check that a block is completely erased. Only M18 and M58PR flashes can do this. |
 | `nor_sync_set_lock()`, `nor_sync_efa_set_lock()` | Lock or unlock all blocks in a range |
 | `nor_sync_get_lock()` | Reads the lock of a block |
 | `nor_sync_efa_read()`, `nor_sync_efa_program()` | Access the EFA, a small second array of some Intel and ST flashes |
@@ -197,6 +198,7 @@ void flash_on_timer(void) {
 | `nor_get_block()`, `nor_efa_get_block()` | Find the block at an offset |
 | `nor_get_program_size()` | Returns how many bytes one program operation can write |
 | `nor_program_start()`, `nor_erase_start()` | Start an operation |
+| `nor_blank_check_start()` | Starts a blank check. Get the result with `NOR_OPERATION_ERASE`. |
 | `nor_efa_program_start()`, `nor_otp_program_start()` | Start to program one 16-bit word |
 | `nor_otp_lock_start()` | Starts to lock one OTP segment forever |
 | `nor_poll()` | Continues an operation and returns its result one time |
@@ -210,25 +212,27 @@ Calls for one die must not overlap. [src/nor.h](src/nor.h) and [src/nor-sync.h](
 
 ## Small writes on M18 and M58PR flashes
 
-On most flashes you can program a few bytes at any blank offset. On Intel M18 and ST M58PR flashes (command set `0x0200`) only some offsets are permitted.
+On most flashes you can program a few bytes at any blank offset. Intel M18 and ST M58PR flashes (command set `0x0200`) have more rules.
 
-These flashes divide each block into regions of 1024 bytes (`die.program_unit`). You can use a region in one of two ways:
+These flashes divide each block into regions of 1024 bytes (`die.program_unit`). The data decides how you can use a region:
 
 | | Full region | Small parts |
 |---|---|---|
 | Use it for | Large data | Headers and small records |
-| One program writes | All 1024 bytes | 1 to 16 bytes (`die.append_size`) |
+| Location of the data | Any byte | Only the first 16 bytes (`die.append_size`) of every 32 bytes |
+| Start of a program | The start of the region | Any offset |
 | Programs before the next erase | One | Many |
-| Space for data | 1024 bytes | 512 bytes |
 
-With small parts, only the first 16 bytes of every 32 bytes can contain data:
+With small parts, the second 16 bytes of every 32 bytes must stay blank:
 
 ```text
 offset in the region:  0       16       32       48       64
-                       |  data | unused |  data  | unused | ...
+                       |  data | 0xFF   |  data  | 0xFF   | ...
 ```
 
-To change from one way to the other, erase the block.
+One call can write many small parts if the data has `0xFF` between them. `nor_sync_program()` splits the data at the regions and selects the commands.
+
+A full region can be shorter than 1024 bytes, but you cannot use the remaining bytes before the next erase.
 
 This example adds 16-byte records to an erased, unlocked block. It works on all flashes:
 
@@ -248,6 +252,21 @@ bool log_write(uint32_t index, const void *record) {
 You can program the same record again to change more bits from 1 to 0, for example to mark it as deleted.
 
 `nor_block_write()` always writes full regions, thus you can ignore these rules if you use only this function.
+
+## Check that a block is erased
+
+If power fails during an erase, the block can read as `0xFF` but fail later. `nor_sync_blank_check()` finds such blocks:
+
+```c
+bool block_prepare(const nor_block_t *block) {
+	return nor_sync_blank_check(&die, block).status == NOR_STATUS_DONE ||
+		nor_sync_erase(&die, block).status == NOR_STATUS_DONE;
+}
+```
+
+On other flashes the check returns `NOR_STATUS_UNSUPPORTED`, thus this example erases the block.
+
+The check takes approximately 3 ms, and you cannot suspend it. The CPU cannot read any part of the flash during this time. If code runs from the same flash, interrupts stay masked during the full check.
 
 ## Lock the OTP
 

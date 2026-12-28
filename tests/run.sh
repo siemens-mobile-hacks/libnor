@@ -16,6 +16,7 @@ get_chip_props() {
 		faults) echo "strict = true, fail-program = 5, fail-erase = 3, bad-block = 0x100000" ;;
 		power-cut) echo "strict = true, power-cut-operations = 100" ;;
 		worn) echo "strict = true, wear = 4, time-min = 50, time-max = 100" ;;
+		blank-check) echo "strict = true, wear = 2" ;;
 		weak) echo "strict = true, wear = 2, time-min = 100, time-max = 200" ;;
 		otp-program) echo "strict = true, otp-locked = 'off'" ;;
 		otp-locked) echo "strict = true, otp-locked = 'on'" ;;

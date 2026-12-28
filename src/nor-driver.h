@@ -29,6 +29,7 @@ struct nor_driver_t {
 	void (*program_fill)(const nor_die_t *die, nor_program_t *program);
 	void (*program_abort)(const nor_die_t *die, const nor_program_t *program);
 	void (*erase_start)(const nor_die_t *die, const nor_block_t *block);
+	void (*blank_check_start)(const nor_die_t *die, const nor_block_t *block);
 	nor_status_t (*get_status)(const nor_die_t *die, const nor_operation_t *operation, uint16_t *device_status);
 	void (*suspend)(const nor_die_t *die, const nor_operation_t *operation);
 	void (*resume)(const nor_die_t *die, const nor_operation_t *operation);
@@ -39,11 +40,14 @@ extern const nor_driver_t nor_amd_driver;
 
 /*
  * Like nor_program_start(), but leaves a large buffer to nor_poll(), which writes one part per call and needs data until
- * then. nor_suspend_start() drops an unfinished buffer with a write to the neighbouring block, nor_resume() starts it
+ * then. The caller checks the data with nor_is_program_valid() before it masks interrupts, the check of a whole unit is
+ * slow. nor_suspend_start() drops an unfinished buffer with a write to the neighbouring block, nor_resume() starts it
  * again.
  */
 nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 
+bool nor_is_program_valid(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size);
+bool nor_is_append(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size);
 const nor_otp_region_t *nor_find_otp_region(const nor_die_t *die, uint32_t offset);
 bool nor_is_otp_writable(const nor_die_t *die, uint32_t offset, uint32_t size);
 

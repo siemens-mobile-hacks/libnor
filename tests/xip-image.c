@@ -33,6 +33,7 @@ static void on_tick(void) {
 
 static nor_status_t program_chunks(
 	nor_die_t *die,
+	const uint8_t *source,
 	uint32_t offset,
 	uint32_t size,
 	uint32_t step,
@@ -43,30 +44,46 @@ static nor_status_t program_chunks(
 	worst_lateness_us = 0;
 	timer_start(period_us, on_tick);
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS && status == NOR_STATUS_DONE; i++)
-		status = nor_sync_program(die, offset + i * step, data, size).status;
+		status = nor_sync_program(die, offset + i * step, source, size).status;
 	timer_stop();
 	printf("# program, period %lu us: %lu interrupts, worst lateness %lu us\n", period_us, irqs, worst_lateness_us);
 	return status;
 }
 
-static bool are_chunks_written(const nor_die_t *die, uint32_t offset, uint32_t size, uint32_t step) {
+static bool are_chunks_written(
+	const nor_die_t *die,
+	const uint8_t *source,
+	uint32_t offset,
+	uint32_t size,
+	uint32_t step
+) {
 	for (uint32_t i = 0; i < PROGRAM_CHUNKS; i++) {
-		if (memcmp(flash_get_pointer(die, offset + i * step), data, size) != 0)
+		if (memcmp(flash_get_pointer(die, offset + i * step), source, size) != 0)
 			return false;
 	}
 	return true;
 }
 
 static void test_append(nor_die_t *die, uint32_t offset) {
+	static uint8_t parts[DATA_SIZE];
 	uint32_t part = die->append_size;
 	if (part == 0) {
 		test_skip("append under interrupts", "the chip programs any size");
 		return;
 	}
 	test_eq_u32("append with frequent interrupts", NOR_STATUS_DONE,
-		program_chunks(die, offset, part, 2 * part, FREQUENT_PROGRAM_PERIOD_US));
-	test_check("appended data is written", are_chunks_written(die, offset, part, 2 * part));
+		program_chunks(die, data, offset, part, 2 * part, FREQUENT_PROGRAM_PERIOD_US));
+	test_check("appended data is written", are_chunks_written(die, data, offset, part, 2 * part));
 	test_check("interrupts were not late during the append", worst_lateness_us <= MAX_LATENESS_US);
+
+	offset += PROGRAM_CHUNKS * 2 * part;
+	memset(parts, 0xFF, sizeof(parts));
+	for (uint32_t i = 0; i < die->program_unit; i += 2 * part)
+		memcpy(parts + i, data + i, part);
+	test_eq_u32("many parts in one program", NOR_STATUS_DONE,
+		program_chunks(die, parts, offset, die->program_unit, die->program_unit, FREQUENT_PROGRAM_PERIOD_US));
+	test_check("many parts are written", are_chunks_written(die, parts, offset, die->program_unit, die->program_unit));
+	test_check("interrupts were not late during many parts", worst_lateness_us <= MAX_LATENESS_US);
 }
 
 static nor_status_t erase_with_interrupts(nor_die_t *die, const nor_block_t *block, uint32_t period_us) {
@@ -122,10 +139,10 @@ static void test_program_in_erase(nor_die_t *die, const nor_block_t *erased, uin
 	}
 	test_check("erase is suspended", start_suspended_erase(die, erased));
 	test_eq_u32("program inside the erase", NOR_STATUS_DONE,
-		program_chunks(die, offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
+		program_chunks(die, data, offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
 	test_check("interrupts were not late inside the erase", worst_lateness_us <= MAX_LATENESS_US);
 	test_eq_u32("the outer erase completes", NOR_STATUS_DONE, finish_erase(die));
-	test_check("data is written inside the erase", are_chunks_written(die, offset, size, size));
+	test_check("data is written inside the erase", are_chunks_written(die, data, offset, size, size));
 	test_check("block of the outer erase is blank", flash_is_blank(die, erased->offset, erased->size));
 }
 
@@ -143,14 +160,14 @@ void xip_image_run(const nor_block_t *code) {
 	uint32_t max_program_lateness_us = MAX_LATENESS_US;
 	if (!die->can_suspend_program)
 		max_program_lateness_us += 4 * die->program_typical_us;
-	test_eq_u32("program", NOR_STATUS_DONE, program_chunks(die, target.offset, size, size, PERIOD_US));
-	test_check("data is written", are_chunks_written(die, target.offset, size, size));
+	test_eq_u32("program", NOR_STATUS_DONE, program_chunks(die, data, target.offset, size, size, PERIOD_US));
+	test_check("data is written", are_chunks_written(die, data, target.offset, size, size));
 	test_check("interrupts were not late during the program", worst_lateness_us <= max_program_lateness_us);
 
 	uint32_t second_offset = target.offset + PROGRAM_CHUNKS * size;
 	test_eq_u32("program with frequent interrupts", NOR_STATUS_DONE,
-		program_chunks(die, second_offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
-	test_check("data is written with frequent interrupts", are_chunks_written(die, second_offset, size, size));
+		program_chunks(die, data, second_offset, size, size, FREQUENT_PROGRAM_PERIOD_US));
+	test_check("data is written with frequent interrupts", are_chunks_written(die, data, second_offset, size, size));
 	test_check("frequent interrupts were not late", worst_lateness_us <= max_program_lateness_us);
 
 	test_append(die, second_offset + PROGRAM_CHUNKS * size);

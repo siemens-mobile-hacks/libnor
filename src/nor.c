@@ -11,6 +11,7 @@
 #define NOR_MAX_ERASE_EXPONENT		20
 #define NOR_US_PER_MS				1000
 #define NOR_MIN_RESUME_US			500
+#define NOR_BLANK_CHECK_TYPICAL_US	3200
 #define NOR_RESET_AMD				0xF0
 #define NOR_RESET_INTEL				0xFF
 
@@ -226,7 +227,7 @@ __nor_xip static bool nor_can_suspend(const nor_die_t *die, const nor_operation_
 	if (operation->state != NOR_OPERATION_RUNNING || operation->space != NOR_SPACE_ARRAY)
 		return false;
 	if (operation->type == NOR_OPERATION_ERASE)
-		return die->can_suspend_erase;
+		return die->can_suspend_erase && !operation->is_blank_check;
 	bool is_nested = die->operations[NOR_OPERATION_ERASE].state == NOR_OPERATION_SUSPENDED;
 	return die->can_suspend_program && (!is_nested || die->can_suspend_nested_program);
 }
@@ -407,21 +408,31 @@ __nor_xip static nor_status_t nor_start_program(
 	return nor_begin_program(die, operation);
 }
 
-__nor_xip static bool nor_is_append(const nor_die_t *die, uint32_t offset, uint32_t size) {
-	return die->append_size != 0 && offset % (2 * die->append_size) + size <= die->append_size;
+__nor_xip bool nor_is_append(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size) {
+	if (die->append_size == 0)
+		return false;
+	for (uint32_t i = 0; i < size; i++) {
+		bool is_odd_part = ((offset + i) & die->append_size) != 0;
+		if (is_odd_part && data[i] != 0xFF)
+			return false;
+	}
+	return true;
+}
+
+__nor_xip bool nor_is_program_valid(const nor_die_t *die, uint32_t offset, const uint8_t *data, uint32_t size) {
+	if (!nor_is_range_valid(die->size, offset, size) || nor_get_program_size(die, offset, size) != size)
+		return false;
+	return offset % die->program_unit == 0 || nor_is_append(die, offset, data, size);
 }
 
 __nor_xip nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
-	if (!nor_is_range_valid(die->size, offset, size) || nor_get_program_size(die, offset, size) != size)
-		return NOR_STATUS_INVALID;
-	bool is_unit = offset % die->program_unit == 0 && size % die->program_unit == 0;
-	if (!is_unit && !nor_is_append(die, offset, size))
-		return NOR_STATUS_INVALID;
 	nor_block_t target = { .offset = offset, .size = size };
 	return nor_start_program(die, NOR_SPACE_ARRAY, &target, data);
 }
 
 __nor_xip nor_status_t nor_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
+	if (!nor_is_program_valid(die, offset, (const uint8_t *) data, size))
+		return NOR_STATUS_INVALID;
 	nor_status_t status = nor_program_start_in_parts(die, offset, data, size);
 	if (status == NOR_STATUS_DONE)
 		nor_fill_all(die, &die->operations[NOR_OPERATION_PROGRAM]);
@@ -512,12 +523,8 @@ __nor_xip nor_status_t nor_otp_lock_start(nor_die_t *die, uint32_t offset) {
 	return nor_start_otp_program(die, NOR_SPACE_OTP_LOCK, offset, address, data);
 }
 
-__nor_xip nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block) {
+__nor_xip static void nor_begin_erase(nor_die_t *die, const nor_block_t *block) {
 	nor_operation_t *operation = &die->operations[NOR_OPERATION_ERASE];
-	if (operation->state != NOR_OPERATION_IDLE || !nor_is_idle(die))
-		return NOR_STATUS_BUSY;
-
-	die->driver->erase_start(die, block);
 	operation->space = block->is_efa ? NOR_SPACE_EFA : NOR_SPACE_ARRAY;
 	operation->block = *block;
 	operation->result.offset = block->offset;
@@ -527,7 +534,29 @@ __nor_xip nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block)
 	operation->active_us = 0;
 	operation->is_timed = false;
 	operation->is_resumed = false;
+	operation->is_blank_check = false;
 	operation->state = NOR_OPERATION_RUNNING;
+}
+
+__nor_xip nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block) {
+	if (die->operations[NOR_OPERATION_ERASE].state != NOR_OPERATION_IDLE || !nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+	die->driver->erase_start(die, block);
+	nor_begin_erase(die, block);
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip nor_status_t nor_blank_check_start(nor_die_t *die, const nor_block_t *block) {
+	if (!die->can_check_blank || block->is_efa)
+		return NOR_STATUS_UNSUPPORTED;
+	nor_operation_t *operation = &die->operations[NOR_OPERATION_ERASE];
+	if (operation->state != NOR_OPERATION_IDLE || !nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+	die->driver->blank_check_start(die, block);
+	nor_begin_erase(die, block);
+	operation->block = (nor_block_t) { .offset = 0, .size = die->size };
+	operation->typical_us = NOR_BLANK_CHECK_TYPICAL_US;
+	operation->is_blank_check = true;
 	return NOR_STATUS_DONE;
 }
 
