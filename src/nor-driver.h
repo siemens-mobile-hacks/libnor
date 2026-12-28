@@ -17,6 +17,14 @@ struct nor_driver_t {
 	void (*space_leave)(const nor_die_t *die, nor_space_t space);
 	void (*set_lock)(const nor_die_t *die, const nor_block_t *block, bool is_locked);
 	bool (*is_locked)(const nor_die_t *die, const nor_block_t *block);
+	bool (*is_otp_locked)(const nor_die_t *die, const nor_otp_region_t *region, uint32_t offset);
+	/* Returns the word to program, with value it locks the segment. */
+	uint32_t (*get_otp_lock_word)(
+		const nor_die_t *die,
+		const nor_otp_region_t *region,
+		uint32_t offset,
+		uint16_t *value
+	);
 	nor_status_t (*program_start)(const nor_die_t *die, nor_space_t space, nor_program_t *program);
 	void (*program_fill)(const nor_die_t *die, nor_program_t *program);
 	void (*program_abort)(const nor_die_t *die, const nor_program_t *program);
@@ -36,6 +44,7 @@ extern const nor_driver_t nor_amd_driver;
  */
 nor_status_t nor_program_start_in_parts(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 
+const nor_otp_region_t *nor_find_otp_region(const nor_die_t *die, uint32_t offset);
 bool nor_is_otp_writable(const nor_die_t *die, uint32_t offset, uint32_t size);
 
 uint32_t nor_read_query(const nor_die_t *die, uint32_t word, uint32_t byte_count);

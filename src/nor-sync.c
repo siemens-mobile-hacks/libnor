@@ -1,5 +1,7 @@
 #include "nor-sync.h"
 
+#include <stddef.h>
+
 #include "nor-driver.h"
 
 #define NOR_SYNC_READ_SIZE		1024
@@ -119,6 +121,8 @@ __nor_xip static nor_result_t sync_try_program(
 		result.status = nor_efa_program_start(die, target->offset, data, target->size);
 	} else if (space == NOR_SPACE_OTP) {
 		result.status = nor_otp_program_start(die, target->offset, data, target->size);
+	} else if (space == NOR_SPACE_OTP_LOCK) {
+		result.status = nor_otp_lock_start(die, target->offset);
 	} else if (mask_irq) {
 		result.status = nor_program_start_in_parts(die, target->offset, data, target->size);
 	} else {
@@ -168,6 +172,27 @@ __nor_xip nor_result_t nor_sync_otp_program(nor_die_t *die, uint32_t offset, con
 	if (!nor_is_otp_writable(die, offset, size))
 		return (nor_result_t) { .status = NOR_STATUS_INVALID, .offset = offset };
 	return sync_program(die, NOR_SPACE_OTP, offset, (const uint8_t *) data, size);
+}
+
+__nor_xip nor_result_t nor_sync_otp_lock(nor_die_t *die, uint32_t offset, uint32_t size) {
+	if (!nor_is_otp_writable(die, offset, size))
+		return (nor_result_t) { .status = NOR_STATUS_INVALID, .offset = offset };
+
+	nor_result_t result = { .status = NOR_STATUS_DONE, .offset = offset };
+	bool mask_irq = sync_must_mask_irq(die, die->otp_offset);
+	uint32_t end = offset + size;
+	while (offset < end && result.status == NOR_STATUS_DONE) {
+		const nor_otp_region_t *region = nor_find_otp_region(die, offset);
+		nor_block_t target = { .offset = offset, .size = NOR_OTP_PROGRAM_SIZE };
+		nor_impl_lock(die, mask_irq);
+		while ((result = sync_try_program(die, NOR_SPACE_OTP_LOCK, &target, NULL, mask_irq)).status == NOR_STATUS_BUSY)
+			sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
+		nor_impl_unlock(die, mask_irq);
+		if (result.status == NOR_STATUS_LOCKED)
+			result.status = NOR_STATUS_DONE;
+		offset += region->segment_size - (offset - region->offset) % region->segment_size;
+	}
+	return result;
 }
 
 __nor_xip nor_result_t nor_sync_erase(nor_die_t *die, const nor_block_t *block) {
@@ -248,6 +273,16 @@ __nor_xip nor_status_t nor_sync_otp_read(nor_die_t *die, uint32_t offset, void *
 	nor_status_t status;
 	nor_impl_lock(die, mask_irq);
 	while ((status = nor_otp_read(die, offset, data, size)) == NOR_STATUS_BUSY)
+		sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
+	nor_impl_unlock(die, mask_irq);
+	return status;
+}
+
+__nor_xip nor_status_t nor_sync_otp_get_lock(nor_die_t *die, uint32_t offset, bool *is_locked) {
+	bool mask_irq = nor_impl_is_code(die, 0, die->size);
+	nor_status_t status;
+	nor_impl_lock(die, mask_irq);
+	while ((status = nor_otp_get_lock(die, offset, is_locked)) == NOR_STATUS_BUSY)
 		sync_sleep_unlocked(die, mask_irq, NOR_SYNC_RETRY_US);
 	nor_impl_unlock(die, mask_irq);
 	return status;

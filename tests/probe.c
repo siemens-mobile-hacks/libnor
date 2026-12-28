@@ -135,6 +135,26 @@ static void test_boot_sectors(
 	test_eq_u32("OTP word", 0x1234, cfi_image[0x110 / 2]);
 	test_eq_u32("OTP exit command", 0x90, cfi_image[0x555]);
 	test_eq_u32("OTP exit confirm", 0x00, cfi_image[0]);
+	test_eq_u32("OTP without a lock register", NOR_STATUS_UNSUPPORTED, nor_otp_lock_start(&die, 0x110));
+}
+
+/* The persistent protection mode is already selected in the lock register at word 0x77. */
+static void test_amd_otp_lock(void) {
+	nor_die_t die;
+
+	test_category("AMD OTP lock");
+	cfi_image[0x0E] = 0x2230;
+	cfi_image[0x49] = 8;
+	cfi_image[0x77] = 0xFFFD;
+	test_check("die is accepted", nor_probe(&die, cfi_image));
+	test_eq_u32("open factory segment is refused", NOR_STATUS_UNSUPPORTED, nor_otp_lock_start(&die, 0));
+	test_eq_u32("lock starts", NOR_STATUS_DONE, nor_otp_lock_start(&die, 0x110));
+	test_eq_u32("lock register entry", 0x40, cfi_image[0x555]);
+	test_eq_u32("only the lock bit changes", 0xFFFC, cfi_image[0x77]);
+	test_eq_u32("status is not read at once", NOR_STATUS_BUSY, nor_poll(&die, NOR_OPERATION_PROGRAM, 0).status);
+	test_eq_u32("lock ends", NOR_STATUS_DONE, nor_poll(&die, NOR_OPERATION_PROGRAM, die.status_delay_us).status);
+	test_eq_u32("exit without unlock cycles", 0x40, cfi_image[0x555]);
+	test_eq_u32("exit confirm", 0x00, cfi_image[0]);
 }
 
 int main(void) {
@@ -171,5 +191,6 @@ int main(void) {
 	static const nor_region_t BOTTOM[] = { { 8, 8 * KIB }, { 127, 64 * KIB } };
 	test_boot_sectors("AMD with small sectors at the top", 3, (const uint8_t[]) { 64, 71 }, TOP);
 	test_boot_sectors("AMD with small sectors at the bottom", 2, (const uint8_t[]) { 71, 64 }, BOTTOM);
+	test_amd_otp_lock();
 	return test_finish();
 }

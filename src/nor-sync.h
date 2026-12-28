@@ -56,6 +56,10 @@ nor_result_t nor_sync_efa_program(nor_die_t *die, uint32_t offset, const void *d
 nor_status_t nor_sync_otp_read(nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_result_t nor_sync_otp_program(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
 
+/* Locks every OTP segment that the range touches forever, skips locked ones and stops at the first error. */
+nor_result_t nor_sync_otp_lock(nor_die_t *die, uint32_t offset, uint32_t size);
+nor_status_t nor_sync_otp_get_lock(nor_die_t *die, uint32_t offset, bool *is_locked);
+
 #ifdef __cplusplus
 }
 #endif

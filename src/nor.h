@@ -28,7 +28,7 @@ extern "C" {
 #define NOR_CFI_DUMP_WORDS		384
 #define NOR_EFA_PROGRAM_SIZE	2
 #define NOR_OTP_PROGRAM_SIZE	2
-#define NOR_MAX_OTP_LOCKS		4
+#define NOR_MAX_OTP_REGIONS		4
 
 enum nor_status_t {
 	NOR_STATUS_DONE,
@@ -64,6 +64,7 @@ enum nor_space_t {
 	NOR_SPACE_ARRAY,
 	NOR_SPACE_EFA,
 	NOR_SPACE_OTP,
+	NOR_SPACE_OTP_LOCK,
 };
 
 enum nor_operation_type_t {
@@ -89,6 +90,7 @@ typedef enum nor_operation_type_t nor_operation_type_t;
 typedef enum nor_operation_state_t nor_operation_state_t;
 typedef struct nor_driver_t nor_driver_t;
 typedef struct nor_region_t nor_region_t;
+typedef struct nor_otp_region_t nor_otp_region_t;
 typedef struct nor_block_t nor_block_t;
 typedef struct nor_result_t nor_result_t;
 typedef struct nor_program_t nor_program_t;
@@ -98,6 +100,16 @@ typedef struct nor_die_t nor_die_t;
 struct nor_region_t {
 	uint32_t block_count;
 	uint32_t block_size;
+};
+
+/* Equal segments of the OTP, each with its own lock. Without can_lock libnor refuses to lock them. */
+struct nor_otp_region_t {
+	uint32_t offset;
+	uint32_t size;
+	uint32_t segment_size;
+	bool can_lock;
+	uint32_t lock_offset;
+	uint32_t first_lock_bit;
 };
 
 /* A block of the main array or, with is_efa, of the EFA. Offsets of both start at zero. */
@@ -159,8 +171,8 @@ struct nor_die_t {
 	uint32_t efa_block_size;
 	uint32_t otp_offset;
 	uint32_t otp_size;
-	uint32_t otp_lock_count;
-	uint32_t otp_locks[NOR_MAX_OTP_LOCKS];
+	uint32_t otp_region_count;
+	nor_otp_region_t otp_regions[NOR_MAX_OTP_REGIONS];
 
 	bool can_lock;
 	bool can_suspend_erase;
@@ -230,10 +242,20 @@ nor_status_t nor_efa_program_start(nor_die_t *die, uint32_t offset, const void *
 
 /*
  * The OTP cannot be erased. A program covers one 16-bit word, only clears bits, cannot be suspended and keeps the whole
- * partition at otp_offset busy. Words that lock the OTP forever, at otp_locks, are refused.
+ * partition at otp_offset busy. Words outside otp_regions lock the OTP, a program refuses them.
  */
 nor_status_t nor_otp_read(const nor_die_t *die, uint32_t offset, void *data, uint32_t size);
 nor_status_t nor_otp_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size);
+
+/*
+ * Locks the segment that contains offset forever, nothing can undo it. It runs like a program of the OTP, nor_poll()
+ * returns its result. NOR_STATUS_LOCKED means that the segment is already locked. NOR_STATUS_UNSUPPORTED means that the
+ * segment belongs to the factory or that libnor does not know its lock commands.
+ * The S29WS-N datasheet allows only one program of the register with this lock, which also selects the protection mode
+ * of the sectors: select the mode before the lock.
+ */
+nor_status_t nor_otp_lock_start(nor_die_t *die, uint32_t offset);
+nor_status_t nor_otp_get_lock(const nor_die_t *die, uint32_t offset, bool *is_locked);
 
 /* Returns the result once; until then a finished operation keeps its slot. */
 nor_result_t nor_poll(nor_die_t *die, nor_operation_type_t type, uint32_t now_us);

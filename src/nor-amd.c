@@ -2,6 +2,8 @@
 
 #define AMD_OTP_SIZE						0x200
 #define AMD_OTP_FACTORY_SIZE				0x100
+#define AMD_DEVICE2_S29WS256N				0x2230
+#define AMD_OTP_LOCK_CLEAR					(1 << 0)
 #define AMD_INDICATOR_FACTORY_LOCKED		(1 << 7)
 #define AMD_INDICATOR_CUSTOMER_LOCKED		(1 << 6)
 #define AMD_STATUS_BUFFER_ABORT				(1 << 1)
@@ -25,6 +27,7 @@ enum amd_command_t {
 	AMD_WRITE_BUFFER_CONFIRM = 0x29,
 	AMD_SECTOR_ERASE = 0x30,
 	AMD_RESUME = 0x30,
+	AMD_LOCK_REGISTER_ENTRY = 0x40,
 	AMD_UNLOCK2 = 0x55,
 	AMD_ERASE_SETUP = 0x80,
 	AMD_SECSI_ENTRY = 0x88,
@@ -32,6 +35,7 @@ enum amd_command_t {
 	AMD_EXIT = 0x90,
 	AMD_WORD_PROGRAM = 0xA0,
 	AMD_DYB_MODIFY = 0xA0,
+	AMD_LOCK_REGISTER_PROGRAM = 0xA0,
 	AMD_UNLOCK1 = 0xAA,
 	AMD_SUSPEND = 0xB0,
 	AMD_PPB_ENTRY = 0xC0,
@@ -58,6 +62,8 @@ enum amd_primary_table_t {
 };
 
 enum amd_address_t {
+	AMD_ADDRESS_LOCK_REGISTER = 0x00,
+	AMD_ADDRESS_LOCK_REGISTER_S29WS256N = 0x77 * sizeof(uint16_t),
 	AMD_ADDRESS_UNLOCK2 = 0x2AA * sizeof(uint16_t),
 	AMD_ADDRESS_COMMAND = 0x555 * sizeof(uint16_t),
 };
@@ -131,6 +137,18 @@ __nor_xip static void amd_read_features(nor_die_t *die, uint32_t primary_table) 
 	if (minor_version >= '4') {
 		die->can_suspend_program = nor_read_query(die, primary_table + AMD_PRIMARY_PROGRAM_SUSPEND, 1) != 0;
 		die->otp_size = AMD_OTP_SIZE;
+		die->otp_region_count = 2;
+		die->otp_regions[0] = (nor_otp_region_t) {
+			.offset = 0,
+			.size = AMD_OTP_FACTORY_SIZE,
+			.segment_size = AMD_OTP_FACTORY_SIZE,
+		};
+		die->otp_regions[1] = (nor_otp_region_t) {
+			.offset = AMD_OTP_FACTORY_SIZE,
+			.size = AMD_OTP_SIZE - AMD_OTP_FACTORY_SIZE,
+			.segment_size = AMD_OTP_SIZE - AMD_OTP_FACTORY_SIZE,
+			.can_lock = die->can_lock,
+		};
 		die->partition_size = amd_read_partition_size(die, primary_table);
 	}
 }
@@ -139,13 +157,17 @@ __nor_xip static void amd_reset(const nor_die_t *die, uint32_t offset) {
 	nor_write_word(die, offset, AMD_RESET);
 }
 
-__nor_xip static void amd_space_enter(const nor_die_t *die, __attribute__((unused)) nor_space_t _space) {
-	amd_write_command(die, 0, AMD_SECSI_ENTRY);
+__nor_xip static void amd_space_enter(const nor_die_t *die, nor_space_t space) {
+	amd_write_command(die, 0, space == NOR_SPACE_OTP_LOCK ? AMD_LOCK_REGISTER_ENTRY : AMD_SECSI_ENTRY);
 }
 
-__nor_xip static void amd_space_leave(const nor_die_t *die, __attribute__((unused)) nor_space_t _space) {
-	amd_write_command(die, 0, AMD_EXIT);
-	nor_write_word(die, 0, AMD_EXIT_CONFIRM);
+__nor_xip static void amd_space_leave(const nor_die_t *die, nor_space_t space) {
+	if (space == NOR_SPACE_OTP_LOCK) {
+		amd_exit_command_set(die, 0);
+	} else {
+		amd_write_command(die, 0, AMD_EXIT);
+		nor_write_word(die, 0, AMD_EXIT_CONFIRM);
+	}
 }
 
 __nor_xip static uint32_t amd_dump_cfi(const nor_die_t *die, uint16_t *words) {
@@ -188,6 +210,33 @@ __nor_xip static bool amd_is_locked(const nor_die_t *die, const nor_block_t *blo
 	return amd_is_protected(die, block->offset, AMD_DYB_ENTRY) || amd_is_protected(die, block->offset, AMD_PPB_ENTRY);
 }
 
+__nor_xip static bool amd_is_otp_locked(
+	const nor_die_t *die,
+	const nor_otp_region_t *region,
+	__attribute__((unused)) uint32_t _offset
+) {
+	amd_write_command(die, 0, AMD_AUTOSELECT);
+	uint16_t indicator = nor_read_word(die, AMD_AUTOSELECT_INDICATOR * sizeof(uint16_t));
+	amd_reset(die, 0);
+	uint16_t lock = region->offset < AMD_OTP_FACTORY_SIZE ? AMD_INDICATOR_FACTORY_LOCKED : AMD_INDICATOR_CUSTOMER_LOCKED;
+	return (indicator & lock) != 0;
+}
+
+/* The other bits of the register select the protection mode of the sectors, so they keep their values. */
+__nor_xip static uint32_t amd_get_otp_lock_word(
+	const nor_die_t *die,
+	__attribute__((unused)) const nor_otp_region_t *_region,
+	__attribute__((unused)) uint32_t _offset,
+	uint16_t *value
+) {
+	uint32_t address = die->pid[1] == AMD_DEVICE2_S29WS256N ?
+		AMD_ADDRESS_LOCK_REGISTER_S29WS256N : AMD_ADDRESS_LOCK_REGISTER;
+	amd_space_enter(die, NOR_SPACE_OTP_LOCK);
+	*value = nor_read_word(die, address) & ~AMD_OTP_LOCK_CLEAR;
+	amd_space_leave(die, NOR_SPACE_OTP_LOCK);
+	return address;
+}
+
 __nor_xip static void amd_erase_start(const nor_die_t *die, const nor_block_t *block) {
 	uint32_t base = amd_get_command_base(block->offset);
 	amd_write_command(die, base, AMD_ERASE_SETUP);
@@ -196,10 +245,15 @@ __nor_xip static void amd_erase_start(const nor_die_t *die, const nor_block_t *b
 }
 
 __nor_xip static nor_status_t amd_program_start(const nor_die_t *die, nor_space_t space, nor_program_t *program) {
-	if (space == NOR_SPACE_OTP)
+	if (space != NOR_SPACE_ARRAY)
 		amd_space_enter(die, space);
 	uint32_t base = amd_get_command_base(program->offset);
 	program->filled_count = program->word_count;
+	if (space == NOR_SPACE_OTP_LOCK) {
+		nor_write_word(die, program->offset, AMD_LOCK_REGISTER_PROGRAM);
+		nor_write_word(die, program->offset, program->first_word);
+		return NOR_STATUS_DONE;
+	}
 	if (program->word_count == 1) {
 		amd_write_command(die, base, AMD_WORD_PROGRAM);
 		nor_write_word(die, program->offset, program->first_word);
@@ -222,17 +276,16 @@ __nor_xip static bool amd_is_toggling(const nor_die_t *die, uint32_t offset, uin
 }
 
 __nor_xip static nor_status_t amd_get_otp_failure(const nor_die_t *die, const nor_operation_t *operation) {
-	amd_space_leave(die, NOR_SPACE_OTP);
-	amd_write_command(die, 0, AMD_AUTOSELECT);
-	uint16_t indicator = nor_read_word(die, AMD_AUTOSELECT_INDICATOR * sizeof(uint16_t));
-	amd_reset(die, 0);
-	uint16_t lock = operation->result.offset < AMD_OTP_FACTORY_SIZE ?
-		AMD_INDICATOR_FACTORY_LOCKED : AMD_INDICATOR_CUSTOMER_LOCKED;
-	return (indicator & lock) != 0 ? NOR_STATUS_LOCKED : NOR_STATUS_PROGRAM_FAILED;
+	amd_space_leave(die, operation->space);
+	if (operation->space == NOR_SPACE_OTP_LOCK)
+		return NOR_STATUS_PROGRAM_FAILED;
+	uint32_t offset = operation->result.offset;
+	bool is_locked = amd_is_otp_locked(die, nor_find_otp_region(die, offset), offset);
+	return is_locked ? NOR_STATUS_LOCKED : NOR_STATUS_PROGRAM_FAILED;
 }
 
 __nor_xip static nor_status_t amd_get_failure(const nor_die_t *die, const nor_operation_t *operation) {
-	if (operation->space == NOR_SPACE_OTP)
+	if (operation->space != NOR_SPACE_ARRAY)
 		return amd_get_otp_failure(die, operation);
 	nor_block_t block = { .offset = operation->status_offset };
 	if (die->can_lock && amd_is_locked(die, &block))
@@ -269,8 +322,8 @@ __nor_xip static nor_status_t amd_get_status(
 		if (nor_read_word(die, offset) != operation->expected)
 			return amd_get_failure(die, operation);
 	}
-	if (operation->space == NOR_SPACE_OTP)
-		amd_space_leave(die, NOR_SPACE_OTP);
+	if (operation->space != NOR_SPACE_ARRAY)
+		amd_space_leave(die, operation->space);
 	return NOR_STATUS_DONE;
 }
 
@@ -292,6 +345,8 @@ __nor_xip_data const nor_driver_t nor_amd_driver = {
 	.space_leave = amd_space_leave,
 	.set_lock = amd_set_lock,
 	.is_locked = amd_is_locked,
+	.is_otp_locked = amd_is_otp_locked,
+	.get_otp_lock_word = amd_get_otp_lock_word,
 	.program_start = amd_program_start,
 	.erase_start = amd_erase_start,
 	.get_status = amd_get_status,

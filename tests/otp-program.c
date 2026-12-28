@@ -10,6 +10,8 @@
 /* The emulator puts a serial number into the words before these. */
 #define INTEL_USER_OFFSET	0x0A
 #define INTEL_SECOND_OFFSET	0x24
+#define INTEL_SECOND_LOCK	0x12
+#define INTEL_SEGMENT_SIZE	0x10
 /* The emulated AMD chip is a dump of a phone, its customer area is locked. */
 #define AMD_USER_OFFSET		0x110
 #define PERIOD_US			1000
@@ -33,6 +35,16 @@ static nor_status_t program(nor_die_t *die, uint32_t offset, const void *data, u
 	return nor_sync_otp_program(die, offset, data, size).status;
 }
 
+static nor_status_t lock(nor_die_t *die, uint32_t offset, uint32_t size) {
+	return nor_sync_otp_lock(die, offset, size).status;
+}
+
+static bool is_locked(nor_die_t *die, uint32_t offset) {
+	bool result = false;
+	test_eq_u32("lock is readable", NOR_STATUS_DONE, nor_sync_otp_get_lock(die, offset, &result));
+	return result;
+}
+
 static void check_content(nor_die_t *die, const char *name) {
 	nor_sync_otp_read(die, 0, readback, die->otp_size);
 	test_eq_memory(name, expected, readback, die->otp_size);
@@ -44,11 +56,16 @@ static void test_refused(nor_die_t *die) {
 	test_eq_u32("odd size", NOR_STATUS_INVALID, program(die, die->otp_size - 2, WORDS, 1));
 	test_eq_u32("odd offset", NOR_STATUS_INVALID, program(die, die->otp_size - 3, WORDS, 2));
 	test_eq_u32("past the end", NOR_STATUS_INVALID, program(die, die->otp_size - 2, WORDS, 4));
-	for (uint32_t i = 0; i < die->otp_lock_count; i++)
-		test_eq_u32("lock word", NOR_STATUS_INVALID, program(die, die->otp_locks[i], WORDS, 2));
-	if (die->otp_lock_count > 1)
-		test_eq_u32("range over a lock word", NOR_STATUS_INVALID, program(die, die->otp_locks[1] - 2, WORDS, 6));
-	uint32_t factory_offset = die->otp_lock_count != 0 ? 2 : 0;
+	bool is_intel = die->command_set != NOR_COMMAND_SET_AMD;
+	if (is_intel)
+		test_eq_u32("lock word", NOR_STATUS_INVALID, program(die, 0, WORDS, 2));
+	if (is_intel && die->otp_size > INTEL_SECOND_LOCK) {
+		test_eq_u32("second lock word", NOR_STATUS_INVALID, program(die, INTEL_SECOND_LOCK, WORDS, 2));
+		test_eq_u32("range over a lock word", NOR_STATUS_INVALID, program(die, INTEL_SECOND_LOCK - 2, WORDS, 6));
+		test_eq_u32("lock over a lock word", NOR_STATUS_INVALID, lock(die, INTEL_SECOND_LOCK - 2, 6));
+	}
+	test_eq_u32("lock past the end", NOR_STATUS_INVALID, lock(die, die->otp_size - 2, 4));
+	uint32_t factory_offset = is_intel ? 2 : 0;
 	nor_result_t result = nor_sync_otp_program(die, factory_offset, "\0", 2);
 	test_eq_u32("factory word is locked", NOR_STATUS_LOCKED, result.status);
 	test_eq_u32("error offset", factory_offset, result.offset);
@@ -117,6 +134,53 @@ static void test_interrupts(nor_die_t *die, uint32_t offset, uint32_t size) {
 	check_content(die, "range is written");
 }
 
+static void test_locked(nor_die_t *die, uint32_t offset) {
+	test_check("segment is locked", is_locked(die, offset));
+	test_eq_u32("program is refused", NOR_STATUS_LOCKED, program(die, offset, "\0", 2));
+	test_eq_u32("start reports the lock", NOR_STATUS_LOCKED, nor_otp_lock_start(die, offset));
+	test_eq_u32("second lock does nothing", NOR_STATUS_DONE, lock(die, offset, 2));
+	check_content(die, "content is the same");
+}
+
+static void test_first_lock(nor_die_t *die, uint32_t offset) {
+	test_category("Lock of the first user segment");
+	test_check("segment is open", !is_locked(die, offset));
+	test_eq_u32("lock", NOR_STATUS_DONE, lock(die, offset, 2));
+	if (die->command_set != NOR_COMMAND_SET_AMD)
+		expected[0] = 0xFC;
+	test_locked(die, offset);
+}
+
+static void test_second_locks(nor_die_t *die) {
+	uint32_t next = INTEL_SECOND_OFFSET + 2 * INTEL_SEGMENT_SIZE;
+	test_category("Lock of numbered segments");
+	port_set_code(&(nor_block_t) { .offset = die->otp_offset, .size = 1 });
+	test_eq_u32("two segments", NOR_STATUS_DONE, lock(die, INTEL_SECOND_OFFSET + 2, INTEL_SEGMENT_SIZE));
+	port_set_code(&(nor_block_t) { 0 });
+	test_check("no sleep under the lock", !port_has_lock_error && !port_is_locked);
+	expected[INTEL_SECOND_LOCK] = 0xF9;
+	test_locked(die, INTEL_SECOND_OFFSET);
+	test_locked(die, INTEL_SECOND_OFFSET + INTEL_SEGMENT_SIZE);
+
+	test_check("segment before is open", !is_locked(die, INTEL_SECOND_OFFSET - 2));
+	test_check("segment after is open", !is_locked(die, next));
+	expected[next] = 0x34;
+	test_eq_u32("segment after is writable", NOR_STATUS_DONE, program(die, next, expected + next, 2));
+	check_content(die, "segment after is written");
+
+	test_eq_u32("start", NOR_STATUS_DONE, nor_otp_lock_start(die, next));
+	bool ignored;
+	test_eq_u32("lock is not readable now", NOR_STATUS_BUSY, nor_otp_get_lock(die, next, &ignored));
+	nor_result_t result;
+	do {
+		result = nor_poll(die, NOR_OPERATION_PROGRAM, nor_impl_get_time_us());
+	} while (result.status == NOR_STATUS_BUSY);
+	test_eq_u32("finish", NOR_STATUS_DONE, result.status);
+	test_eq_u32("result offset", next, result.offset);
+	expected[INTEL_SECOND_LOCK] = 0xF1;
+	test_locked(die, next);
+}
+
 int main(void) {
 	test_start("NOR OTP program");
 	uint32_t count = flash_mount();
@@ -125,13 +189,19 @@ int main(void) {
 		nor_die_t *die = &flash_dies[i];
 		if (die->otp_size == 0) {
 			test_eq_u32("die without OTP refuses", NOR_STATUS_INVALID, program(die, 0, WORDS, 2));
+			test_eq_u32("die without OTP has no lock", NOR_STATUS_INVALID, lock(die, 0, 2));
 			continue;
 		}
 		memcpy(array_sample, flash_get_pointer(die, die->otp_offset), die->otp_size);
 		nor_sync_otp_read(die, 0, expected, die->otp_size);
 		test_refused(die);
+		test_locked(die, die->command_set == NOR_COMMAND_SET_AMD ? 0 : 2);
 		if (die->command_set == NOR_COMMAND_SET_AMD) {
-			test_eq_u32("customer word is locked", NOR_STATUS_LOCKED, program(die, AMD_USER_OFFSET, WORDS, 2));
+			if (!is_locked(die, AMD_USER_OFFSET)) {
+				test_program(die, AMD_USER_OFFSET);
+				test_first_lock(die, AMD_USER_OFFSET);
+			}
+			test_locked(die, AMD_USER_OFFSET);
 			test_access(die, AMD_USER_OFFSET, NOR_STATUS_LOCKED);
 			continue;
 		}
@@ -139,6 +209,9 @@ int main(void) {
 		test_access(die, INTEL_USER_OFFSET + sizeof(WORDS), NOR_STATUS_DONE);
 		if (die->otp_size > INTEL_SECOND_OFFSET)
 			test_interrupts(die, INTEL_SECOND_OFFSET, 32);
+		test_first_lock(die, INTEL_USER_OFFSET);
+		if (die->otp_size > INTEL_SECOND_OFFSET)
+			test_second_locks(die);
 	}
 	return test_finish();
 }

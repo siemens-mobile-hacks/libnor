@@ -169,6 +169,7 @@ This works only on a single-core CPU.
 | `nor_sync_get_lock()` | Reads the lock of a block |
 | `nor_sync_efa_read()`, `nor_sync_efa_program()` | Access the EFA, a small second array of some Intel and ST flashes |
 | `nor_sync_otp_read()`, `nor_sync_otp_program()` | Access the OTP. You cannot erase it. |
+| `nor_sync_otp_lock()`, `nor_sync_otp_get_lock()` | Lock OTP segments forever; read the lock of a segment |
 
 `nor.h` never waits and does not need the port. Start an operation and call `nor_poll()` until the status is not `NOR_STATUS_BUSY`:
 
@@ -197,11 +198,12 @@ void flash_on_timer(void) {
 | `nor_get_program_size()` | Returns how many bytes one program operation can write |
 | `nor_program_start()`, `nor_erase_start()` | Start an operation |
 | `nor_efa_program_start()`, `nor_otp_program_start()` | Start to program one 16-bit word |
+| `nor_otp_lock_start()` | Starts to lock one OTP segment forever |
 | `nor_poll()` | Continues an operation and returns its result one time |
 | `nor_get_access()`, `nor_get_read_access()` | Tell if a program, erase or read is possible now |
 | `nor_suspend_start()`, `nor_suspend_poll()`, `nor_resume()` | Suspend and continue an operation |
 | `nor_set_lock()`, `nor_get_lock()` | Set or read the lock of one block. Return `NOR_STATUS_BUSY` during an operation. |
-| `nor_efa_read()`, `nor_otp_read()` | Read the EFA or the OTP. Return `NOR_STATUS_BUSY` during an operation. |
+| `nor_efa_read()`, `nor_otp_read()`, `nor_otp_get_lock()` | Read the EFA, the OTP or the lock of an OTP segment. Return `NOR_STATUS_BUSY` during an operation. |
 | `nor_dump_cfi()` | Copies the ID and CFI words |
 
 Calls for one die must not overlap. [src/nor.h](src/nor.h) and [src/nor-sync.h](src/nor-sync.h) contain the exact rules and all status codes.
@@ -246,6 +248,36 @@ bool log_write(uint32_t index, const void *record) {
 You can program the same record again to change more bits from 1 to 0, for example to mark it as deleted.
 
 `nor_block_write()` always writes full regions, thus you can ignore these rules if you use only this function.
+
+## Lock the OTP
+
+You cannot remove an OTP lock. No command, reset or power cycle opens the segment again.
+
+First program and verify the data, then lock it:
+
+```c
+bool serial_write(uint32_t offset, const void *serial, uint32_t size) {
+	uint8_t readback[SERIAL_SIZE];
+	return size <= sizeof(readback) &&
+		nor_sync_otp_program(&die, offset, serial, size).status == NOR_STATUS_DONE &&
+		nor_sync_otp_read(&die, offset, readback, size) == NOR_STATUS_DONE &&
+		memcmp(readback, serial, size) == 0 &&
+		nor_sync_otp_lock(&die, offset, size).status == NOR_STATUS_DONE;
+}
+```
+
+The flash locks full segments, thus the lock also closes the free bytes of each segment in the range.
+`die.otp_regions` contains the offsets and sizes of the segments:
+
+| Flash | Offset | Segments for your data |
+|---|---|---|
+| Intel, ST | `0x0A` | 1 of 8 bytes |
+| Intel, ST with a second lock word | `0x14` | 16 of 16 bytes |
+| AMD | `0x100` | 1 of 256 bytes |
+
+The factory uses the bytes before the first segment.
+
+On S29WS-N flashes, you can program the register with the OTP lock only one time. This register also selects the protection mode of the sectors. If you need a different mode, select it before you lock the OTP.
 
 ## Tests
 

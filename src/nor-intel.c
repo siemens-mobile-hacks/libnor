@@ -92,27 +92,43 @@ __nor_xip static uint32_t intel_get_otp_partition(const nor_die_t *die) {
 	return is_bottom ? 0 : die->size - die->partition_size;
 }
 
-/* The first field describes one factory and one user group with a short lock address, the others count their groups. */
+__nor_xip static void intel_add_otp_region(nor_die_t *die, const nor_otp_region_t *region) {
+	if (region->size == 0 || die->otp_region_count == NOR_MAX_OTP_REGIONS)
+		return;
+	die->otp_regions[die->otp_region_count++] = *region;
+	die->otp_size = region->offset + region->size;
+}
+
+/* The first field describes one factory and one user segment with a short lock address, the others count them. */
 __nor_xip static uint32_t intel_read_otp_fields(nor_die_t *die, uint32_t cursor, uint32_t field_count) {
 	uint32_t base = nor_read_query(die, cursor, 2);
 	for (uint32_t i = 0; i < field_count; i++) {
 		uint32_t lock = base;
-		uint32_t data_size;
+		uint32_t factory_count = 1;
+		uint32_t user_count = 1;
+		nor_otp_region_t factory = { 0 };
+		nor_otp_region_t user = { .can_lock = true };
 		if (i == 0) {
-			data_size = ((uint32_t) 1 << nor_read_query(die, cursor + 2, 1)) +
-				((uint32_t) 1 << nor_read_query(die, cursor + 3, 1));
+			factory.segment_size = (uint32_t) 1 << nor_read_query(die, cursor + 2, 1);
+			user.segment_size = (uint32_t) 1 << nor_read_query(die, cursor + 3, 1);
 			cursor += INTEL_PRIMARY_FIRST_PROTECTION_BYTES;
 		} else {
 			lock = nor_read_query(die, cursor, 4);
-			data_size = (nor_read_query(die, cursor + 4, 2) << nor_read_query(die, cursor + 6, 1)) +
-				(nor_read_query(die, cursor + 7, 2) << nor_read_query(die, cursor + 9, 1));
+			factory_count = nor_read_query(die, cursor + 4, 2);
+			factory.segment_size = (uint32_t) 1 << nor_read_query(die, cursor + 6, 1);
+			user_count = nor_read_query(die, cursor + 7, 2);
+			user.segment_size = (uint32_t) 1 << nor_read_query(die, cursor + 9, 1);
 			cursor += INTEL_PRIMARY_NEXT_PROTECTION_BYTES;
 		}
-		if (i < NOR_MAX_OTP_LOCKS) {
-			die->otp_locks[i] = (lock - base) * sizeof(uint16_t);
-			die->otp_lock_count = i + 1;
-			die->otp_size = die->otp_locks[i] + NOR_OTP_PROGRAM_SIZE + data_size;
-		}
+		factory.lock_offset = (lock - base) * sizeof(uint16_t);
+		factory.offset = factory.lock_offset + NOR_OTP_PROGRAM_SIZE;
+		factory.size = factory_count * factory.segment_size;
+		user.lock_offset = factory.lock_offset;
+		user.first_lock_bit = factory_count;
+		user.offset = factory.offset + factory.size;
+		user.size = user_count * user.segment_size;
+		intel_add_otp_region(die, &factory);
+		intel_add_otp_region(die, &user);
 	}
 	die->otp_offset = base * sizeof(uint16_t);
 	return cursor;
@@ -221,6 +237,27 @@ __nor_xip static void intel_program_fill(const nor_die_t *die, nor_program_t *pr
 		nor_write_word(die, program->offset, INTEL_CONFIRM);
 }
 
+__nor_xip static uint32_t intel_get_otp_lock_mask(const nor_otp_region_t *region, uint32_t offset) {
+	return (uint32_t) 1 << (region->first_lock_bit + (offset - region->offset) / region->segment_size);
+}
+
+__nor_xip static bool intel_is_otp_locked(const nor_die_t *die, const nor_otp_region_t *region, uint32_t offset) {
+	intel_space_enter(die, NOR_SPACE_OTP);
+	uint16_t lock = nor_read_word(die, die->otp_offset + region->lock_offset);
+	intel_space_leave(die, NOR_SPACE_OTP);
+	return (lock & intel_get_otp_lock_mask(region, offset)) == 0;
+}
+
+__nor_xip static uint32_t intel_get_otp_lock_word(
+	const nor_die_t *die,
+	const nor_otp_region_t *region,
+	uint32_t offset,
+	uint16_t *value
+) {
+	*value = ~intel_get_otp_lock_mask(region, offset);
+	return die->otp_offset + region->lock_offset;
+}
+
 /* A write to another block makes the chip drop the buffer. */
 __nor_xip static void intel_program_abort(const nor_die_t *die, const nor_program_t *program) {
 	nor_write_word(die, program->offset ^ INTEL_OTHER_BLOCK_DISTANCE, 0xFFFF);
@@ -233,6 +270,7 @@ __nor_xip static intel_command_t intel_get_word_command(const nor_die_t *die, no
 		case NOR_SPACE_EFA:
 			return INTEL_EFA_PROGRAM;
 		case NOR_SPACE_OTP:
+		case NOR_SPACE_OTP_LOCK:
 			return INTEL_OTP_PROGRAM;
 		case NOR_SPACE_ARRAY:
 			break;
@@ -320,6 +358,8 @@ __nor_xip_data const nor_driver_t nor_intel_driver = {
 	.space_leave = intel_space_leave,
 	.set_lock = intel_set_lock,
 	.is_locked = intel_is_locked,
+	.is_otp_locked = intel_is_otp_locked,
+	.get_otp_lock_word = intel_get_otp_lock_word,
 	.program_start = intel_program_start,
 	.program_fill = intel_program_fill,
 	.program_abort = intel_program_abort,

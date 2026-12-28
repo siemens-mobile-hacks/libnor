@@ -437,30 +437,79 @@ __nor_xip nor_status_t nor_efa_program_start(nor_die_t *die, uint32_t offset, co
 	return nor_start_program(die, NOR_SPACE_EFA, &target, data);
 }
 
+__nor_xip const nor_otp_region_t *nor_find_otp_region(const nor_die_t *die, uint32_t offset) {
+	for (uint32_t i = 0; i < die->otp_region_count; i++) {
+		const nor_otp_region_t *region = &die->otp_regions[i];
+		if (offset - region->offset < region->size)
+			return region;
+	}
+	return NULL;
+}
+
 __nor_xip bool nor_is_otp_writable(const nor_die_t *die, uint32_t offset, uint32_t size) {
 	if (!nor_is_range_valid(die->otp_size, offset, size))
 		return false;
 	if (offset % NOR_OTP_PROGRAM_SIZE != 0 || size % NOR_OTP_PROGRAM_SIZE != 0)
 		return false;
-	for (uint32_t i = 0; i < die->otp_lock_count; i++) {
-		if (nor_is_overlapping(offset, size, die->otp_locks[i], NOR_OTP_PROGRAM_SIZE))
+	uint32_t end = offset + size;
+	while (offset < end) {
+		const nor_otp_region_t *region = nor_find_otp_region(die, offset);
+		if (region == NULL)
 			return false;
+		offset = region->offset + region->size;
 	}
 	return true;
+}
+
+__nor_xip static nor_status_t nor_start_otp_program(
+	nor_die_t *die,
+	nor_space_t space,
+	uint32_t offset,
+	uint32_t address,
+	const void *data
+) {
+	nor_operation_t *operation = &die->operations[NOR_OPERATION_PROGRAM];
+	nor_block_t target = { .offset = address, .size = NOR_OTP_PROGRAM_SIZE };
+	nor_status_t status = nor_start_program(die, space, &target, data);
+	if (status == NOR_STATUS_DONE) {
+		operation->block.offset = address - address % die->partition_size;
+		operation->block.size = die->partition_size;
+		operation->result.offset = offset;
+	}
+	return status;
 }
 
 __nor_xip nor_status_t nor_otp_program_start(nor_die_t *die, uint32_t offset, const void *data, uint32_t size) {
 	if (size != NOR_OTP_PROGRAM_SIZE || !nor_is_otp_writable(die, offset, size))
 		return NOR_STATUS_INVALID;
-	nor_operation_t *operation = &die->operations[NOR_OPERATION_PROGRAM];
-	nor_block_t target = { .offset = die->otp_offset + offset, .size = size };
-	nor_status_t status = nor_start_program(die, NOR_SPACE_OTP, &target, data);
-	if (status == NOR_STATUS_DONE) {
-		operation->block.offset = target.offset - target.offset % die->partition_size;
-		operation->block.size = die->partition_size;
-		operation->result.offset = offset;
-	}
-	return status;
+	return nor_start_otp_program(die, NOR_SPACE_OTP, offset, die->otp_offset + offset, data);
+}
+
+__nor_xip nor_status_t nor_otp_get_lock(const nor_die_t *die, uint32_t offset, bool *is_locked) {
+	const nor_otp_region_t *region = nor_find_otp_region(die, offset);
+	if (region == NULL)
+		return NOR_STATUS_INVALID;
+	if (!nor_is_idle(die))
+		return NOR_STATUS_BUSY;
+	*is_locked = die->driver->is_otp_locked(die, region, offset);
+	return NOR_STATUS_DONE;
+}
+
+__nor_xip nor_status_t nor_otp_lock_start(nor_die_t *die, uint32_t offset) {
+	bool is_locked;
+	nor_status_t status = nor_otp_get_lock(die, offset, &is_locked);
+	if (status != NOR_STATUS_DONE)
+		return status;
+	if (is_locked)
+		return NOR_STATUS_LOCKED;
+	const nor_otp_region_t *region = nor_find_otp_region(die, offset);
+	if (!region->can_lock)
+		return NOR_STATUS_UNSUPPORTED;
+
+	uint16_t value;
+	uint32_t address = die->driver->get_otp_lock_word(die, region, offset, &value);
+	const uint8_t data[NOR_OTP_PROGRAM_SIZE] = { value & 0xFF, value >> 8 };
+	return nor_start_otp_program(die, NOR_SPACE_OTP_LOCK, offset, address, data);
 }
 
 __nor_xip nor_status_t nor_erase_start(nor_die_t *die, const nor_block_t *block) {
@@ -518,8 +567,8 @@ __nor_xip static void nor_update(nor_die_t *die, nor_operation_t *operation, uin
 	uint32_t timeout_us = operation->type == NOR_OPERATION_ERASE ? die->erase_timeout_us : die->program_timeout_us;
 	if (operation->active_us + (now_us - operation->run_start_us) > timeout_us) {
 		die->driver->reset(die, operation->status_offset);
-		if (operation->space == NOR_SPACE_OTP)
-			die->driver->space_leave(die, NOR_SPACE_OTP);
+		if (operation->space != NOR_SPACE_ARRAY)
+			die->driver->space_leave(die, operation->space);
 		nor_finish(operation, NOR_STATUS_TIMEOUT, device_status);
 	}
 }
